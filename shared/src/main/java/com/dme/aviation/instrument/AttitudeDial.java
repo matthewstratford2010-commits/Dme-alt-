@@ -206,23 +206,45 @@ public final class AttitudeDial {
         if(obs)return rr==null?Double.NaN:rr.vertical;
         return demo?AttitudeMath.demoNeedle(t,true,flicker).deflection:Double.NaN;
     }
+    // Two frame-mounted mechanical cross pointers. Each has a dark bent
+    // support, a warm illuminated blade and a tiny specular edge. Neither
+    // pointer rotates with the attitude ball; deflections are independent.
+    private void needleStem(float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3){
+        path.reset();path.moveTo(x0,y0);path.cubicTo(x1,y1,x2,y2,x3,y3);
+        fill(0xff171917);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(3.0f);
+        p.setStrokeCap(Paint.Cap.ROUND);c.drawPath(path,p);
+        p.setStrokeWidth(1.0f);p.setColor(0xff71674a);c.drawPath(path,p);
+        p.setStrokeCap(Paint.Cap.BUTT);p.setStyle(Paint.Style.FILL);
+    }
+    private void illuminatedBlade(float x0,float y0,float x1,float y1,boolean night){
+        float ox=y0==y1?0:1.6f,oy=y0==y1?1.6f:0;
+        line(x0+ox,y0+oy,x1+ox,y1+oy,4.0f,0x990c0e0c);
+        line(x0,y0,x1,y1,3.8f,night?0xff59451c:0xff9a711b);
+        line(x0,y0,x1,y1,2.7f,night?0xffc9a64a:0xffffcf43);
+        line(x0-ox*.44f,y0-oy*.44f,x1-ox*.44f,y1-oy*.44f,.75f,night?0xffe6cc77:0xfffff09a);
+    }
     private void horizontalNeedle(double vertical,boolean night){
         if(!Double.isFinite(vertical))return;
-        float yy=Y-(float)Math.max(-1,Math.min(1,vertical))*47;
+        float offset=CrossNeedleGeometry.offset(vertical);
+        float yy=Y-offset;
+        float extent=CrossNeedleGeometry.halfSpan(offset,R-5);
         path.reset();path.addCircle(X,Y,R-3,Path.Direction.CW);c.save();c.clipPath(path);
-        int color=night?0xffb5ba43:0xfff3fa51;
-        line(X-120,yy+1.4f,X+120,yy+1.4f,3.8f,0x88121514);
-        line(X-120,yy,X+120,yy,2.4f,color);
+        // Right-side bent arm enters from the bezel and curves into the blade.
+        needleStem(X+extent-28,yy,X+extent-12,yy,X+extent-13,yy+15,X+extent+8,yy+16);
+        illuminatedBlade(X-extent+10,yy,X+extent-27,yy,night);
+        line(X-extent+5,yy,X-extent+10,yy,1.3f,0xff25231a);
         c.restore();
     }
     private void longNeedle(double lateral,boolean night){
         if(!Double.isFinite(lateral))return;
-        float xx=X+(float)Math.max(-1,Math.min(1,lateral))*48;
+        float offset=CrossNeedleGeometry.offset(lateral);
+        float xx=X+offset;
+        float extent=CrossNeedleGeometry.halfSpan(offset,R-5);
         path.reset();path.addCircle(X,Y,R-3,Path.Direction.CW);c.save();c.clipPath(path);
-        int color=night?0xffb5ba43:0xfff3fa51;
-        // Stationary instrument-frame needle, independent of attitude-ball rotation.
-        line(xx+1.4f,Y-87,xx+1.4f,Y+106,3.8f,0x88121514);
-        line(xx,Y-87,xx,Y+106,2.4f,color);
+        // Top-mounted stem bends sideways before the lit vertical blade.
+        needleStem(xx,Y-extent+29,xx,Y-extent+11,xx-17,Y-extent+14,xx-17,Y-extent-9);
+        illuminatedBlade(xx,Y-extent+28,xx,Y+extent-11,night);
+        line(xx,Y+extent-11,xx,Y+extent-6,1.3f,0xff25231a);
         c.restore();
     }
     private void runwayMarker(float xx,float locY,boolean night){
@@ -306,8 +328,8 @@ public final class AttitudeDial {
         boolean dhTest=powered&&(dhManualTest||caging||(starting&&testSeconds<AttitudeMath.STARTUP_NEEDLE_TEST_SECONDS));
         boolean dhLit=powered&&(dhTest||(!starting&&!caging&&demo&&AttitudeMath.demoDh(demoSeconds)));
         plate(night,dhLit,dhTest);ball(a,night);bankScale();
-        if(powered&&ils)longNeedle(lateralValue(demo,starting||caging,demoSeconds,obs,rr,test,sweep,flicker),night);
         wings(night);
+        if(powered&&ils)longNeedle(lateralValue(demo,starting||caging,demoSeconds,obs,rr,test,sweep,flicker),night);
         if(powered&&ils)horizontalNeedle(verticalValue(demo,starting||caging,demoSeconds,obs,rr,test,sweep,flicker),night);
         speedScale(demo,starting||caging,demoSeconds);lowerMask(night);slipTube(slip,night);powerKnob(powered);cageKnob(caging,night);
         boolean invalid=!powered||starting||caging||a==null||!Double.isFinite(a.bank);

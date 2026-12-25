@@ -311,3 +311,13 @@ V5.23 HSI course edit and needle correction:
   settings untouched. It uses an ephemeral developer debug signature in
   this first test; later updates require a persistent signing key configured
   privately. Never commit signing keys or passwords to a public repository.
+
+V5.24 ADI mechanical cross pointers:
+- New amber illuminated pointer blades with dark curved mounting stems,
+  metallic shadow and highlights. Full-scale travel increased to 82 design
+  units from 47/48. Both needles move independently in the bezel frame
+  rather than following the rotating attitude ball, and draw over the wings.
+- Preserves GPS observation versus simulated ILS labels, independent loss
+  flags/flicker in demo, CAGE/start-up sweep, 30 second spin-up and power-down.
+- Cloud-test package remains separate from the original application. A new
+  ephemeral signature may require uninstalling only the previous cloud test.
