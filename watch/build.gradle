@@ -1,0 +1,15 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.dme.aviation'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.dme.aviation'
+        minSdk 28
+        targetSdk 35
+        versionCode 52302
+        versionName '5.23'
+    }
+    sourceSets { main.java.srcDir '../shared/src/main/java' }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildTypes { release { minifyEnabled false } }
+}

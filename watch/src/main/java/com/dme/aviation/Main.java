@@ -1,0 +1,995 @@
+package com.dme.aviation;
+import com.dme.aviation.instrument.CourseTurn;import com.dme.aviation.instrument.SharedTarget;import com.dme.aviation.instrument.TrackObservation;import com.dme.aviation.instrument.HsiDial;import com.dme.aviation.instrument.TripLog;import com.dme.aviation.instrument.TripStore;import com.dme.aviation.instrument.TripRecorderService;import com.dme.aviation.instrument.TripPlotDial;import com.dme.aviation.instrument.GnssQuality;import com.dme.aviation.instrument.RoutePlan;import com.dme.aviation.instrument.RoutePresets;import com.dme.aviation.instrument.RouteString;import com.dme.aviation.instrument.RouteDial;import com.dme.aviation.instrument.WaypointBook;import com.dme.aviation.instrument.VorLookup;import com.dme.aviation.instrument.DistanceMath;import com.dme.aviation.instrument.DistanceDial;import com.dme.aviation.instrument.RunwayObservation;import com.dme.aviation.instrument.AttitudeMath;import com.dme.aviation.instrument.AttitudeDial;
+import com.dme.aviation.instrument.AltitudeDrumMotion;import com.dme.aviation.instrument.MetarLookup;
+import com.dme.aviation.instrument.MachMath;import com.dme.aviation.instrument.WindsAloft;
+import com.dme.aviation.instrument.AirspeedMath;import com.dme.aviation.instrument.AirspeedDial;
+import android.app.*;import android.os.*;import android.content.*;import android.graphics.*;import android.hardware.*;import android.location.*;import android.view.*;import android.widget.*;import org.json.*;import java.net.*;import java.util.*;
+public class Main extends Activity implements SensorEventListener, LocationListener {
+ final AirspeedDial asiDial=new AirspeedDial();
+ final AttitudeMath attitude=new AttitudeMath();
+ final AttitudeDial attitudeDial=new AttitudeDial();
+ Sensor attitudeSensor,slipSensor;
+ final com.dme.aviation.instrument.SlipBallMath slipBall=new com.dme.aviation.instrument.SlipBallMath();
+ void startSlip(){
+  if(!active||slipSensor!=null)return;
+  Sensor candidate=sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+  if(candidate!=null&&sm.registerListener(this,candidate,SensorManager.SENSOR_DELAY_GAME))slipSensor=candidate;
+ }
+ void suspendSlip(){
+  if(slipSensor!=null){sm.unregisterListener(this,slipSensor);slipSensor=null;}
+  slipBall.clear();
+ }
+ boolean attitudeNight=false,attitudeDemo=false,attitudeIls=true,ilsFlicker=true;
+ long attitudeDemoStart,attitudeStart,cageStart;
+ AttitudeMath.Reading cagePrior;
+ String attitudeSource="NO SENSOR";
+ final float[] attitudeMatrix=new float[9];
+ boolean attitudePowered=true;
+ int gyroRundownSeconds=120,gyroActiveRundown=120;
+ long gyroOffAt=0;
+ long dhTestUntil=0;
+ AttitudeMath.Reading gyroOffPose,lastAttitudeDisplay;
+ void toggleGyroPower(){
+  if(attitudePowered){
+   dhTestUntil=0;gyroOffPose=lastAttitudeDisplay;gyroOffAt=SystemClock.elapsedRealtime();gyroActiveRundown=gyroRundownSeconds;
+   attitudePowered=false;stopAttitude();
+  }else{
+   attitudePowered=true;gyroOffAt=0;gyroOffPose=null;startAttitude();
+  }
+  save();face.invalidate();
+ }
+ void restoreAttitudePrefs(android.content.SharedPreferences prefs){
+  attitudePowered=prefs.getBoolean("attitudePowered",true);gyroRundownSeconds=AttitudeMath.rundownDuration(prefs.getInt("gyroRundownSeconds",120));gyroActiveRundown=gyroRundownSeconds;
+  double[] mount=attitude.mount();for(int i=0;i<mount.length;i++)mount[i]=Double.longBitsToDouble(prefs.getLong("attMount"+i,Double.doubleToLongBits(mount[i])));
+  attitude.restoreMount(mount);
+ }
+ void startAttitude(){
+  if(!active||!attitudePowered||attitudeSensor!=null)return;
+  if(attitudeStart<=0)attitudeStart=SystemClock.elapsedRealtime();
+  attitude.clearSample();attitudeSource="NO SENSOR";
+  for(int type:new int[]{Sensor.TYPE_GAME_ROTATION_VECTOR,Sensor.TYPE_ROTATION_VECTOR,Sensor.TYPE_GRAVITY}){
+   Sensor candidate=sm.getDefaultSensor(type);
+   if(candidate!=null&&sm.registerListener(this,candidate,SensorManager.SENSOR_DELAY_GAME)){
+    attitudeSensor=candidate;attitudeSource=type==Sensor.TYPE_GRAVITY?"GRAVITY":"DEVICE GYRO";break;
+   }
+  }
+ }
+ void suspendAttitude(){
+  if(attitudeSensor!=null){sm.unregisterListener(this,attitudeSensor);attitudeSensor=null;}
+  attitude.clearSample();
+ }
+ void stopAttitude(){
+  dhTestUntil=0;suspendAttitude();attitudeDemo=false;attitudeStart=0;cageStart=0;cagePrior=null;
+ }
+ void nextPage(boolean forward){
+  if(hsiEdit)lockHsi();
+  page=(page+(forward?1:9))%10;face.editQ=false;face.resetAsi();
+  save();startAttitude();face.invalidate();
+ }
+ boolean caging(long now){return cageStart>0&&now>=cageStart&&now-cageStart<AttitudeMath.CAGE_SECONDS*1000;}
+ void calibrateAttitude(){
+  long now=SystemClock.elapsedRealtime(),nanos=SystemClock.elapsedRealtimeNanos();
+  if(!attitudePowered){notice("Switch gyro ON first");return;}
+  if(!active||page!=5||attitudeStart<=0||now-attitudeStart<AttitudeMath.STARTUP_SECONDS*1000){notice("Wait for gyro spin-up");return;}
+  if(caging(now)){return;}
+  AttitudeMath.Reading before=attitudeDemo?AttitudeMath.demo((now-attitudeDemoStart)/1000.0):attitude.reading(nanos);
+  if(!attitude.level(nanos)){notice("No fresh tilt data. Hold still and try CAGE again.");return;}
+  cagePrior=before;attitudeDemo=false;cageStart=now;save();face.invalidate();
+ }
+ RunwayObservation.Runway observedRunway;
+ String observedAirport="",observedId="";
+ boolean runwayObserver=false;
+ double observerMsl=Double.NaN,observerMslAcc=Double.NaN;
+ int runwayLookupToken=0;
+ void chooseObservedAirport(){
+  EditText input=new EditText(this);input.setSingleLine(true);input.setHint("ICAO");
+  input.setText(observedAirport.isEmpty()?airport:observedAirport);
+  input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+  new AlertDialog.Builder(this).setTitle("Runway observation only").setMessage("GPS geometry, not ILS. Not for flight navigation or landing decisions. Choose an airport ICAO code.").setView(input)
+   .setPositiveButton("RUNWAYS",(d,w)->{
+     String key=input.getText().toString().trim().toUpperCase(Locale.US);
+     if(!key.matches("[A-Z]{4}")){notice("Enter four-letter ICAO");return;}
+     loadObservedRunways(key,true);
+   }).setNegativeButton("Cancel",null).show();
+ }
+ void loadObservedRunways(String key,boolean choose){
+  int token=++runwayLookupToken;
+  new Thread(()->{
+   java.util.List<RunwayObservation.Runway> list;
+   try(java.io.Reader rd=new java.io.InputStreamReader(getAssets().open("nav-runways.tsv"),"UTF-8")){list=RunwayObservation.runways(rd,key);}
+   catch(Exception e){list=java.util.Collections.emptyList();}
+   final java.util.List<RunwayObservation.Runway> rows=list;
+   runOnUiThread(()->{
+    if(isFinishing()||isDestroyed()||token!=runwayLookupToken)return;
+    if(!choose){for(RunwayObservation.Runway r:rows)if(r.id.equals(observedId)){observedRunway=r;break;}face.invalidate();return;}
+    if(page!=5&&page!=6&&page!=7)return;
+    if(rows.isEmpty()){notice("No runway data for "+key+". Check build database.");return;}
+    String[] labels=new String[rows.size()];for(int i=0;i<rows.size();i++)labels[i]=key+" RWY "+rows.get(i).id;
+    new AlertDialog.Builder(this).setTitle("Choose observed runway").setItems(labels,(d,i)->{
+     if(token!=runwayLookupToken||(page!=5&&page!=6&&page!=7))return;
+     observedRunway=rows.get(i);observedAirport=key;observedId=observedRunway.id;if(page==7){route.arrivalRunway=observedId;saveRoute();}selectDistance(0);
+    }).show();
+   });
+  },"RunwayLookup").start();
+ }
+ RunwayObservation.Reading runwayReading(long now){
+  if(gpsT<=0)return RunwayObservation.unavailable("NO GPS");
+  return RunwayObservation.observe(observedRunway,machLat,machLon,gpsAccuracy,observerMsl,observerMslAcc,now-gpsT);
+ }
+ final TripPlotDial tripDial=new TripPlotDial();
+ String plotTripId="",returnTripId="";
+ TripLog.Trip plotTrip;
+ TripLog.Return returnNav;
+ long plotRefreshed;
+ String plotObservedRunning="";
+ final HsiDial hsiDial=new HsiDial();
+ boolean hsiManual=false,hsiTurning=false,hsiEdit=false,hsiGesture=false,hsiControlDown=false;
+ final CourseTurn hsiTurn=new CourseTurn();
+ int hsiManualMode=-1;double hsiCourse=0,hsiAngle=0,directCourse=Double.NaN;
+ String hsiManualKey="",directKey="";
+ SharedTarget dmeTarget(){
+  if(distanceMode==0&&observedRunway!=null)return new SharedTarget(0,observedAirport+"/"+observedId,observedAirport+" RWY "+observedId,"RUNWAY REFERENCE","RUNWAY END / HORIZONTAL",observedRunway.lat,observedRunway.lon);
+  if(distanceMode==1&&ndbTarget!=null)return new SharedTarget(1,ndbTarget.key,"NDB "+ndbTarget.ident+" "+ndbTarget.country,"NDB REFERENCE",ndbTarget.name,ndbTarget.lat,ndbTarget.lon);
+  if(distanceMode==2&&vorTarget!=null)return new SharedTarget(2,vorTarget.key,vorTarget.type+" "+vorTarget.ident+" "+vorTarget.country,"VOR REFERENCE",vorTarget.frequency.isEmpty()?vorTarget.name:vorTarget.frequency,vorTarget.lat,vorTarget.lon);
+  if(distanceMode==3||distanceMode==4){int i=distanceMode-3;return new SharedTarget(distanceMode,"HOME"+i,waypointLabels[i],"SAVED WAYPOINT",waypointAdjusted[i]?"SAVED GPS POSITION":waypointDetails[i],waypointLat[i],waypointLon[i]);}
+  if(distanceMode==5){WaypointBook.Fix f=waypointBook.get(fixKey);if(f!=null)return new SharedTarget(5,f.key,f.name,f.archived?"ARCHIVED GPS FIX":"SAVED GPS FIX",fixDate(f.time),f.lat,f.lon);}
+  if(distanceMode==6){RoutePlan.Point t=route.target();if(t!=null)return new SharedTarget(6,route.activeIndex()+":"+t.name,"FMC "+t.name,"FMC ACTIVE LEG","LEG "+(route.activeIndex()+1)+"/"+route.legs().size(),t.lat,t.lon);}
+  if(distanceMode==7&&returnNav!=null&&returnNav.target()!=null){TripLog.Point t=returnNav.target();return new SharedTarget(7,returnTripId+":"+returnNav.index(),"RETURN FIX "+(returnNav.index()+1)+"/"+returnNav.total(),"TRIP RETURN","",t.lat,t.lon);}
+  return null;
+ }
+ boolean manualHsi(){SharedTarget t=dmeTarget();return hsiManual&&t!=null&&t.key.equals(hsiManualKey);}
+ boolean hsiTarget(){return dmeTarget()!=null;}
+ boolean runwayLinked(){return distanceMode==0&&runwayObserver&&observedRunway!=null&&!manualHsi();}
+ void saveHsi(){getPreferences(0).edit().putBoolean("hsiManual",hsiManual).putInt("hsiManualMode",hsiManualMode).putString("hsiManualKey",hsiManualKey).putFloat("hsiCourse",(float)hsiCourse).putString("directKey",directKey).putLong("directCourse",Double.doubleToLongBits(directCourse)).apply();}
+ void autoHsi(){hsiEdit=false;hsiTurning=false;hsiGesture=false;hsiTurn.reset();hsiManual=false;hsiManualMode=-1;hsiManualKey="";directKey="";directCourse=Double.NaN;saveHsi();if(returnNav!=null)returnNav.resetEvidence();routeProximity.reset();if(face!=null)face.invalidate();}
+ void setHsiCourse(double course){SharedTarget t=dmeTarget();if(t==null)return;hsiManual=true;hsiManualMode=distanceMode;hsiManualKey=t.key;runwayObserver=false;attitudeDemo=false;attitudeIls=true;hsiCourse=TrackObservation.normalizeCourse(course);if(returnNav!=null)returnNav.resetEvidence();routeProximity.reset();face.invalidate();}
+ void restoreAutoCourse(){autoHsi();runwayObserver=distanceMode==0&&observedRunway!=null;attitudeDemo=false;attitudeIls=true;save();trackReading(SystemClock.elapsedRealtime());face.invalidate();}
+ void lockHsi(){hsiEdit=false;hsiTurning=false;hsiGesture=false;hsiTurn.reset();saveHsi();save();if(face!=null)face.invalidate();}
+ void toggleHsiEdit(){
+  if(hsiEdit){lockHsi();return;}
+  if(!hsiTarget()){notice("Select a DME target first");page=6;save();face.invalidate();distanceOptions();return;}
+  double initial=manualHsi()?hsiCourse:trackReading(SystemClock.elapsedRealtime()).course;
+  setHsiCourse(Double.isFinite(initial)?initial:0);hsiEdit=true;hsiTurning=false;hsiTurn.reset();saveHsi();save();face.invalidate();
+  notice("CRS unlocked: rotate around the compass card, tap CRS to lock");
+ }
+ void chooseCourse(){
+  if(hsiEdit)lockHsi();
+  if(!hsiTarget()){notice("Select a DME target first");page=6;save();face.invalidate();distanceOptions();return;}
+  double initial=manualHsi()?hsiCourse:trackReading(SystemClock.elapsedRealtime()).course;
+  EditText field=new EditText(this);field.setSingleLine(true);field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+  field.setText(""+(Double.isFinite(initial)?(int)Math.round(initial)%360:0));field.selectAll();
+  new AlertDialog.Builder(this).setTitle("Selected true course").setMessage("Enter 000–359°. MAN course passes through the selected DME reference; automatic route advance pauses until AUTO is restored.").setView(field)
+   .setPositiveButton("SET MAN",(d,w)->{try{int n=Integer.parseInt(field.getText().toString());if(n<0||n>359)throw new IllegalArgumentException();setHsiCourse(n);saveHsi();save();}catch(Exception e){notice("Enter a course from 000 to 359");}})
+   .setNeutralButton("AUTO",(d,w)->restoreAutoCourse()).setNegativeButton("Cancel",null).show();
+ }
+ TrackObservation.Result directReading(SharedTarget t,long now){
+  long age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
+  if(!t.key.equals(directKey)||!Double.isFinite(directCourse)){
+   double course=t.initialCourse(machLat,machLon,gpsAccuracy,age);
+   if(!Double.isFinite(course))return TrackObservation.unavailable(freshDistanceFix()?"DIRECT COURSE WAIT":"NO GPS");
+   directKey=t.key;directCourse=course;saveHsi();
+  }
+  return TrackObservation.direct(t.lat,t.lon,directCourse,machLat,machLon,gpsAccuracy,age);
+ }
+ TrackObservation.Result trackReading(long now){
+  long age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
+  SharedTarget t=dmeTarget();if(t==null)return TrackObservation.unavailable(distanceMode==7?"RETURN / NO TARGET":"SELECT DME TARGET");
+  if(manualHsi())return TrackObservation.selected(t.lat,t.lon,hsiCourse,machLat,machLon,gpsAccuracy,age);
+  if(runwayLinked())return TrackObservation.runway(observedRunway,runwayReading(now),machLat,machLon,gpsAccuracy,age);
+  if(distanceMode==7){
+   TripLog.Point a=returnNav.previous(),b=returnNav.target();
+   if(a==null)return directReading(t,now);
+   return TrackObservation.observe(a.lat,a.lon,a.msl,b.lat,b.lon,b.msl,machLat,machLon,gpsAccuracy,age,observerMsl,observerMslAcc);
+  }
+  if(distanceMode==6){
+   RoutePlan.Point b=route.target();int i=route.activeIndex();RoutePlan.Point a=i==0?route.origin():i>0?route.legs().get(i-1):null;
+   if(a==null)return directReading(t,now);
+   return TrackObservation.observe(a.lat,a.lon,Double.NaN,b.lat,b.lon,Double.NaN,machLat,machLon,gpsAccuracy,age,observerMsl,observerMslAcc);
+  }
+  return directReading(t,now);
+ }
+ void trackOptions(){
+  SharedTarget t=dmeTarget();
+  new AlertDialog.Builder(this).setTitle("HSI / DME shared target").setItems(new String[]{"Current: "+(t==null?"NO TARGET":t.label),"Choose DME target","FMC active leg","Trip return leg","GPS runway observation","Set manual true course","Restore AUTO / direct course"},(d,i)->{
+   if(i==0){if(t==null){page=6;save();face.invalidate();distanceOptions();}return;}
+   if(i==1){page=6;save();face.invalidate();distanceOptions();return;}
+   if(i==2){if(route.target()==null){notice("Execute the FMC route first");return;}selectDistance(6);return;}
+   if(i==3){if(returnNav==null||returnNav.target()==null){notice("Start a saved trip return first");return;}selectDistance(7);return;}
+   if(i==4){page=5;save();face.invalidate();chooseObservedAirport();return;}
+   if(i==5){chooseCourse();return;}if(i==6)restoreAutoCourse();
+  }).setNegativeButton("Close",null).show();
+ }
+ void restoreTripPrefs(android.content.SharedPreferences prefs){
+  hsiManualKey=prefs.getString("hsiManualKey","");hsiManual=prefs.getBoolean("hsiManual",false)&&!hsiManualKey.isEmpty();hsiManualMode=prefs.getInt("hsiManualMode",-1);hsiCourse=TrackObservation.normalizeCourse(prefs.getFloat("hsiCourse",0));directKey=prefs.getString("directKey","");directCourse=Double.longBitsToDouble(prefs.getLong("directCourse",Double.doubleToLongBits(Double.NaN)));
+  plotTripId=prefs.getString("plotTripId","");returnTripId=prefs.getString("returnTripId","");
+  TripLog.Trip t=TripStore.get(this,returnTripId);int index=prefs.getInt("returnIndex",-2);
+  if(t!=null&&index>=-1&&index<t.points.size()&&!t.points.isEmpty())returnNav=new TripLog.Return(t.points,index);
+ }
+ void saveTripPrefs(){
+  getPreferences(0).edit().putString("plotTripId",plotTripId).putString("returnTripId",returnTripId).putInt("returnIndex",returnNav==null?-2:returnNav.index()).putInt("distanceMode",distanceMode).apply();
+ }
+ boolean tripRecording(){return !TripRecorderService.runningId.isEmpty();}
+ TripLog.Trip refreshPlot(long now){
+  String running=TripRecorderService.runningId;
+  if(!running.isEmpty()&&!running.equals(plotObservedRunning)){plotTripId=running;plotRefreshed=0;}
+  if(!running.equals(plotObservedRunning))plotRefreshed=0;
+  plotObservedRunning=running;
+  if(plotRefreshed==0||now-plotRefreshed>=5000){plotTrip=TripStore.get(this,plotTripId);plotRefreshed=now;}
+  return plotTrip;
+ }
+ void startTrip(){
+  if(tripRecording()){notice("A trip is already recording");return;}
+  if(returnNav!=null&&returnNav.target()!=null){notice("Cancel or finish the active return first");return;}
+  if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=0){
+   requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},1);notice("Allow precise GPS, then tap REC again");return;
+  }
+  if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=0&&!getPreferences(0).getBoolean("tripNotificationAsked",false)){
+   getPreferences(0).edit().putBoolean("tripNotificationAsked",true).apply();
+   requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},520);notice("Allow recording notification, then tap REC again");return;
+  }
+  if(!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)){notice("Turn on GPS location first");return;}
+  EditText e=new EditText(this);e.setSingleLine(true);e.setText("Trip "+new java.text.SimpleDateFormat("dd MMM HH:mm",Locale.US).format(new java.util.Date()));e.selectAll();
+  e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(48)});
+  new AlertDialog.Builder(this).setTitle("Start GPS trip recording").setMessage("Save a fresh GPS fix now and every 5 minutes while recording, including when the screen is off. Location data stays on this device. Stop explicitly when finished.").setView(e).setPositiveButton("RECORD",(dialog,w)->{
+   if(!active||tripRecording())return;
+   String name=e.getText().toString().trim();if(name.isEmpty())name="GPS trip";
+   TripLog.Trip t=TripStore.create(this,name);
+   if(t==null){notice("Could not create trip archive");return;}
+   plotTripId=t.id;plotTrip=t;plotRefreshed=0;
+   try{Intent intent=new Intent(this,TripRecorderService.class);intent.putExtra("tripId",t.id);TripRecorderService.runningId=t.id;startForegroundService(intent);saveTripPrefs();notice("Starting GPS trip recorder");}
+   catch(Exception ex){TripRecorderService.runningId="";TripStore.end(this,t.id);notice("Recorder could not start: "+ex.getMessage());}
+   face.invalidate();
+  }).setNegativeButton("Cancel",null).show();
+ }
+ void stopTrip(){
+  if(!tripRecording())return;
+  Intent intent=new Intent(this,TripRecorderService.class).setAction(TripRecorderService.STOP);
+  try{startService(intent);}catch(Exception ex){notice("Use the recorder notification STOP button");}
+  plotRefreshed=0;face.invalidate();
+ }
+ void chooseTrip(){
+  ArrayList<TripLog.Trip> rows=TripStore.list(this);if(rows.isEmpty()){notice("No saved trips. Tap REC first.");return;}
+  if(tripRecording()){notice("Stop recording before browsing other trips");return;}
+  String[] labels=new String[rows.size()];for(int i=0;i<rows.size();i++){TripLog.Trip t=rows.get(i);labels[i]=t.name+" • "+t.points.size()+" fixes"+(t.ended==0?" • interrupted":"");}
+  new AlertDialog.Builder(this).setTitle("Saved trips on this device").setItems(labels,(d,i)->{
+   TripLog.Trip t=rows.get(i);if(returnNav!=null&&returnNav.target()!=null&&!returnTripId.equals(t.id)){notice("Cancel the active return in plot details first");return;}
+   plotTripId=t.id;plotTrip=t;plotRefreshed=0;saveTripPrefs();face.invalidate();
+  }).setNegativeButton("Close",null).show();
+ }
+ void beginReturn(){
+  if(tripRecording()){notice("Stop and save the recorded trip first");return;}
+  TripLog.Trip t=refreshPlot(SystemClock.elapsedRealtime());if(t==null||t.points.size()<2){notice("Choose a saved trip with at least two GPS points");return;}
+  if(returnNav!=null&&returnNav.target()!=null){distanceMode=7;runwayObserver=false;attitudeDemo=false;attitudeIls=true;page=6;saveTripPrefs();save();face.invalidate();return;}
+  new AlertDialog.Builder(this).setTitle("Return via recorded GPS points").setMessage("Reverse "+t.points.size()+" recorded points. Advance after two fresh fixes within 0.5 statute miles, allowing for GPS accuracy. This is a breadcrumb observation, not road or flight guidance.").setPositiveButton("RETURN",(d,w)->{
+   autoHsi();returnTripId=t.id;returnNav=new TripLog.Return(t.points,t.points.size()-1);
+   plotTripId=t.id;distanceMode=7;runwayObserver=false;attitudeDemo=false;attitudeIls=true;page=6;saveTripPrefs();save();face.invalidate();
+  }).setNegativeButton("Cancel",null).show();
+ }
+ void returnNext(){
+  if(returnNav==null||returnNav.target()==null)return;
+  autoHsi();returnNav.next();saveTripPrefs();face.invalidate();if(returnNav.target()==null)notice("Return waypoint list complete");
+ }
+ void cancelReturn(){
+  autoHsi();returnNav=null;returnTripId="";if(distanceMode==7){distanceMode=0;runwayObserver=observedRunway!=null;}saveTripPrefs();save();face.invalidate();
+ }
+ String tripEta(double nm,long now){
+  if(gpsT<=0||now<gpsT||now-gpsT>5000||!machSpeedReliable)return "--:--";
+  return TripLog.eta(nm,gs);
+ }
+ void tripDetails(){
+  TripLog.Trip t=refreshPlot(SystemClock.elapsedRealtime());
+  String label=t==null?"No trip selected":t.name+"\n"+t.points.size()+" recorded points\n"+String.format(Locale.US,"Recorded path %.1f NM",TripLog.length(t.points))+(t.ended==0&&!tripRecording()?"\nRecording interrupted; saved points retained.":"");
+  if(!TripRecorderService.lastError.isEmpty())label+="\n"+TripRecorderService.lastError;
+  if(returnNav!=null&&returnNav.target()!=null){
+   double nm=returnNav.remaining(machLat,machLon,gpsAccuracy,gpsT<=0?Long.MAX_VALUE:SystemClock.elapsedRealtime()-gpsT);
+   label+="\nEstimated remaining time "+tripEta(nm,SystemClock.elapsedRealtime())+" (HH:MM)";
+  }
+  new AlertDialog.Builder(this).setTitle("Trip plot details").setMessage(label).setPositiveButton("CLOSE",null)
+  .setNeutralButton("RETURN OPTIONS",(d,w)->returnOptions()).show();
+ }
+ void returnOptions(){
+  new AlertDialog.Builder(this).setTitle("Return breadcrumb options").setItems(new String[]{"Show return DME","Skip to next point","Cancel return"},(d,i)->{
+   if(i==0){if(returnNav==null){beginReturn();return;}distanceMode=7;runwayObserver=false;attitudeDemo=false;attitudeIls=true;page=6;saveTripPrefs();save();face.invalidate();}
+   else if(i==1){if(returnNav==null||returnNav.target()==null){notice("No active return");return;}new AlertDialog.Builder(this).setTitle("Skip current recorded point?").setPositiveButton("SKIP",(x,w)->returnNext()).setNegativeButton("Cancel",null).show();}
+   else if(returnNav!=null)new AlertDialog.Builder(this).setTitle("Cancel return? Saved trip is retained.").setPositiveButton("CANCEL RETURN",(x,w)->cancelReturn()).setNegativeButton("Keep return",null).show();
+  }).setNegativeButton("Close",null).show();
+ }
+ final DistanceDial distanceDial=new DistanceDial();
+ final GnssQuality gnssQuality=new GnssQuality();
+ boolean gnssRegistered=false;
+ final GnssStatus.Callback gnssCallback=new GnssStatus.Callback(){
+  @Override public void onSatelliteStatusChanged(GnssStatus status){
+   if(!active||!gnssRegistered)return;
+   int count=status.getSatelliteCount();float[] cn=new float[count];boolean[] used=new boolean[count];
+   for(int i=0;i<count;i++){cn[i]=status.getCn0DbHz(i);used[i]=status.usedInFix(i);}
+   gnssQuality.update(SystemClock.elapsedRealtime(),cn,used);
+   if(page==6)face.invalidate();
+  }
+  @Override public void onStopped(){gnssQuality.clear();if(active&&page==6)face.invalidate();}
+ };
+ void startGnss(){
+  if(!active||gnssRegistered||checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=0)return;
+  try{gnssRegistered=lm.registerGnssStatusCallback(gnssCallback,h);}catch(Exception ignored){gnssRegistered=false;}
+ }
+ void stopGnss(){
+  if(gnssRegistered){try{lm.unregisterGnssStatusCallback(gnssCallback);}catch(Exception ignored){}}
+  gnssRegistered=false;gnssQuality.clear();
+ }
+ GnssQuality.Reading satelliteStatus(long now){
+  boolean p=checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==0,enabled=false;
+  try{enabled=lm.isProviderEnabled(LocationManager.GPS_PROVIDER);}catch(Exception ignored){}
+  return gnssQuality.reading(now,p,enabled,gpsT,gpsAccuracy,DistanceMath.position(machLat,machLon));
+ }
+ void satelliteDetails(){
+  GnssQuality.Reading q=satelliteStatus(SystemClock.elapsedRealtime());
+  String counts=q.reported<0?"Satellite telemetry unavailable":q.used+" used in position fix / "+q.reported+" reported";
+  String strength=Double.isFinite(q.cn0)?String.format(Locale.US,"Mean C/N0 %.1f dB-Hz (%s)",q.cn0,q.fromUsed?"used satellites":"reported satellites"):"Signal strength unavailable";
+  new AlertDialog.Builder(this).setTitle("GNSS satellite status").setMessage(q.status+"\n"+counts+"\n"+strength+"\nBars represent signal level only, not navigation integrity.").setPositiveButton("OK",null).show();
+ }
+ int distanceMode=0;
+ int dmeUnit=DistanceMath.NM,dmeDecimals=1;
+ void toggleDmeDecimals(){dmeDecimals=dmeDecimals==2?1:2;save();face.invalidate();}
+ void setDmeUnit(int chosen){dmeUnit=DistanceMath.distanceUnit(chosen);save();face.invalidate();}
+ void chooseDmeUnit(){
+  new AlertDialog.Builder(this).setTitle("DME distance units").setSingleChoiceItems(new String[]{"Nautical miles (NM)","Statute miles (MI)","Kilometres (KM)"},dmeUnit,(d,i)->{setDmeUnit(i);d.dismiss();}).setNegativeButton("Cancel",null).show();
+ }
+ String vorKey="";
+ VorLookup vorTarget;
+ int vorToken;
+ final double[] waypointLat={51.428008,49.868928611111},waypointLon={-0.739025,17.874533333333};
+ final boolean[] waypointAdjusted={false,false};
+ final String[] waypointLabels={"HOME UK","CZ HOME"};
+ final String[] waypointDetails={"RG42 2FE / POSTCODE","KOLONIE 417"};
+ void selectDistance(int mode){distanceMode=mode;autoHsi();runwayObserver=mode==0&&observedRunway!=null;attitudeDemo=false;attitudeIls=true;save();trackReading(SystemClock.elapsedRealtime());face.invalidate();}
+ boolean freshDistanceFix(){return Double.isFinite(distanceTo(machLat,machLon,SystemClock.elapsedRealtime()));}
+ void editWaypoint(int i){
+  new AlertDialog.Builder(this).setTitle(waypointLabels[i]).setMessage("Replace the saved waypoint with your present GPS position? Only do this while at that location. A fresh GPS fix is required.")
+   .setPositiveButton("SAVE GPS",(d,w)->{
+    if(!freshDistanceFix()){notice("Wait for a fresh accurate GPS fix");return;}
+    waypointLat[i]=machLat;waypointLon[i]=machLon;waypointAdjusted[i]=true;selectDistance(i+3);
+   }).setNegativeButton("Cancel",null).show();
+ }
+ final RoutePlan route=new RoutePlan();
+ final RouteDial routeDial=new RouteDial();
+ final RoutePlan.Proximity routeProximity=new RoutePlan.Proximity();
+ boolean routeAutoNext=false;
+ final ArrayList<RoutePlan.Point> routeFixCatalog=new ArrayList<>();
+ JSONObject routePoint(RoutePlan.Point p)throws JSONException{return new JSONObject().put("name",p.name).put("lat",p.lat).put("lon",p.lon).put("via",p.airway);}
+ RoutePlan.Point readRoutePoint(JSONObject j)throws JSONException{return new RoutePlan.Point(j.getString("name"),j.getDouble("lat"),j.getDouble("lon"),j.optString("via","DCT"));}
+ void copyRoute(RoutePlan from){route.clear();route.origin(from.origin());route.destination(from.destination());if(!from.via().isEmpty())route.addAll(from.via());route.departureRunway=from.departureRunway;route.arrivalRunway=from.arrivalRunway;route.sid=from.sid;route.star=from.star;route.routeText=from.routeText;if(from.activeIndex()>=0)route.select(from.activeIndex());}
+ void loadRoute(android.content.SharedPreferences prefs){
+  try{routeAutoNext=prefs.getBoolean("routeAutoNext",false);JSONObject j=new JSONObject(prefs.getString("fmcRoute","{}"));if(j.has("origin"))route.origin(readRoutePoint(j.getJSONObject("origin")));if(j.has("destination"))route.destination(readRoutePoint(j.getJSONObject("destination")));
+   JSONArray a=j.optJSONArray("via");if(a!=null)for(int i=0;i<a.length();i++)route.add(readRoutePoint(a.getJSONObject(i)));
+   route.departureRunway=j.optString("departureRunway");route.arrivalRunway=j.optString("arrivalRunway");route.sid=j.optString("sid");route.star=j.optString("star");route.routeText=j.optString("routeText");route.select(j.optInt("active",-1));
+   JSONArray catalog=j.optJSONArray("catalog");if(catalog!=null)for(int i=0;i<catalog.length()&&i<500;i++)routeFixCatalog.add(readRoutePoint(catalog.getJSONObject(i)));
+  }catch(Exception e){route.clear();routeFixCatalog.clear();}
+ }
+ void saveRoute(){
+  try{JSONObject j=new JSONObject();if(route.origin()!=null)j.put("origin",routePoint(route.origin()));if(route.destination()!=null)j.put("destination",routePoint(route.destination()));
+   JSONArray a=new JSONArray();for(RoutePlan.Point p:route.via())a.put(routePoint(p));JSONArray catalog=new JSONArray();for(RoutePlan.Point p:routeFixCatalog)catalog.put(routePoint(p));
+   j.put("via",a).put("active",route.activeIndex()).put("departureRunway",route.departureRunway).put("arrivalRunway",route.arrivalRunway).put("sid",route.sid).put("star",route.star).put("routeText",route.routeText).put("catalog",catalog);
+   getPreferences(0).edit().putString("fmcRoute",j.toString()).putBoolean("routeAutoNext",routeAutoNext).putInt("distanceMode",distanceMode).apply();
+  }catch(Exception e){notice("Route could not be saved");}face.invalidate();
+ }
+ void routeEditDone(){autoHsi();routeProximity.reset();route.deactivate();runwayObserver=false;runwayLookupToken++;saveRoute();}
+ void executeRoute(){if(!route.execute()){notice("Set origin and destination first");return;}autoHsi();routeProximity.reset();distanceMode=6;runwayObserver=false;attitudeDemo=false;attitudeIls=true;saveRoute();save();notice("Route active • GPS distance linked");}
+ void nextRouteLeg(){if(route.target()==null){notice("EXEC route first");return;}if(!route.select(route.activeIndex()+1)){notice("Last waypoint • destination");return;}autoHsi();routeProximity.reset();distanceMode=6;runwayObserver=false;attitudeDemo=false;attitudeIls=true;saveRoute();save();}
+ RoutePlan.Point resolveRoutePoint(String code,boolean apt,ArrayList<RoutePlan.Point> custom){
+  if(apt){
+   RoutePlan.Point p=RoutePresets.airport(code);if(p!=null)return p;
+   try(java.io.Reader r=new java.io.InputStreamReader(getAssets().open("nav-airports.tsv"),"UTF-8")){return RoutePlan.airport(r,code);}catch(Exception e){return null;}
+  }
+  RoutePlan.Point p=null;for(RoutePlan.Point f:custom)if(f.name.equalsIgnoreCase(code)){if(p!=null&&(p.lat!=f.lat||p.lon!=f.lon))return null;p=f;}if(p!=null)return p;
+  p=RoutePresets.fix(code);if(p!=null)return p;
+  try(java.io.Reader r=new java.io.InputStreamReader(getAssets().open("nav-fixes.tsv"),"UTF-8")){p=RoutePlan.airport(r,code);if(p!=null)return p;}catch(Exception ignored){}
+  // Exact identifiers only. Ambiguous VOR/NDB names require coordinates.
+  ArrayList<RoutePlan.Point> matches=new ArrayList<>();
+  try(java.io.Reader r=new java.io.InputStreamReader(getAssets().open("nav-vor.tsv"),"UTF-8")){for(VorLookup v:VorLookup.search(r,code,false,false,0,0,0,0))if(v.ident.equalsIgnoreCase(code))matches.add(new RoutePlan.Point(v.ident,v.lat,v.lon));}catch(Exception ignored){}
+  try(java.io.Reader r=new java.io.InputStreamReader(getAssets().open("nav-ndb.tsv"),"UTF-8")){for(DistanceMath.Ndb n:DistanceMath.search(r,code,false))if(n.ident.equalsIgnoreCase(code))matches.add(new RoutePlan.Point(n.ident,n.lat,n.lon));}catch(Exception ignored){}
+  return matches.size()==1?matches.get(0):null;
+ }
+ interface PointAction{void take(RoutePlan.Point p);}
+ void routeLookup(boolean apt,PointAction action){
+  EditText e=new EditText(this);e.setSingleLine(true);e.setHint(apt?"ICAO (e.g. LKMT)":"FIX / VOR / NDB ident");e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+  new AlertDialog.Builder(this).setTitle(apt?"Airport reference":"Waypoint ident").setView(e).setPositiveButton("FIND",(d,w)->{
+   String code=e.getText().toString().trim().toUpperCase(Locale.US);if(!code.matches(apt?"[A-Z]{4}":"[A-Z0-9]{2,8}")){notice("Invalid identifier");return;}
+   ArrayList<RoutePlan.Point> custom=new ArrayList<>(routeFixCatalog);
+   new Thread(()->{RoutePlan.Point found=resolveRoutePoint(code,apt,custom);runOnUiThread(()->{if(isFinishing()||isDestroyed()||page!=7)return;if(found!=null)action.take(found);else routeCoordinate(code,apt,action);});},"RouteLookup").start();
+  }).setNegativeButton("Cancel",null).show();
+ }
+ void routeCoordinate(String code,boolean apt,PointAction action){
+  EditText e=new EditText(this);e.setSingleLine(false);e.setHint("NAME, LATITUDE, LONGITUDE, AIRWAY");if(!code.isEmpty())e.setText(code+", ");
+  AlertDialog d=new AlertDialog.Builder(this).setTitle(apt?"Enter airport reference coordinates":"Enter reference waypoint").setMessage("Decimal degrees. Optional airway label; not validated airway geometry.").setView(e).setPositiveButton("ADD",null).setNegativeButton("Cancel",null).create();
+  d.setOnShowListener(v->d.getButton(-1).setOnClickListener(b->{try{List<RoutePlan.Point> points=RoutePlan.parseVia(e.getText().toString());if(points.size()!=1||apt&&!points.get(0).name.matches("[A-Z]{4}"))throw new IllegalArgumentException("Enter one point");RoutePlan.Point p=points.get(0);if(!apt)rememberRouteFix(p);action.take(p);d.dismiss();}catch(Exception ex){e.setError("NAME, decimal latitude, decimal longitude, optional airway");}}));d.show();
+ }
+ void rememberRouteFix(RoutePlan.Point p){for(int i=routeFixCatalog.size()-1;i>=0;i--)if(routeFixCatalog.get(i).name.equalsIgnoreCase(p.name))routeFixCatalog.remove(i);if(routeFixCatalog.size()<500)routeFixCatalog.add(p);}
+ void addRoutePoint(RoutePlan.Point p){if(!route.add(p)){notice("Route limit: 50 via points");return;}routeEditDone();}
+ void routeImportPoints(){
+  EditText e=new EditText(this);e.setMinLines(3);e.setHint("FIX1, 50.1, 14.2, DCT\nFIX2, 51.2, 12.3, L984");
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("Import waypoint / airway points").setMessage("One point per line. Paste a known ordered list with coordinates; airway labels are informational.").setView(e).setPositiveButton("ADD",null).setNegativeButton("Cancel",null).create();
+  d.setOnShowListener(v->d.getButton(-1).setOnClickListener(b->{try{List<RoutePlan.Point> rows=RoutePlan.parseVia(e.getText().toString());if(!route.addAll(rows))throw new IllegalArgumentException("Route limit");for(RoutePlan.Point p:rows)rememberRouteFix(p);routeEditDone();d.dismiss();}catch(Exception ex){e.setError(ex.getMessage());}}));d.show();
+ }
+ void routeImportString(){
+  EditText e=new EditText(this);e.setMinLines(3);e.setText(route.routeText.isEmpty()?RoutePresets.USER_EXAMPLE:route.routeText);e.selectAll();
+  new AlertDialog.Builder(this).setTitle("Import route string").setMessage("Explicit fixes only. Airways, SID and STAR retained as labels; no automatic procedure expansion. Replaces current route only if every named fix resolves.").setView(e).setPositiveButton("RESOLVE",(d,w)->{
+   String input=e.getText().toString();ArrayList<RoutePlan.Point> custom=new ArrayList<>(routeFixCatalog);
+   new Thread(()->{try{RoutePlan parsed=RouteString.parse(input,(id,apt)->resolveRoutePoint(id,apt,custom));runOnUiThread(()->{if(isFinishing()||isDestroyed()||page!=7)return;copyRoute(parsed);routeEditDone();notice("Route imported. Check LEGS then EXEC.");});}
+   catch(Exception ex){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&page==7)new AlertDialog.Builder(this).setTitle("Route not changed").setMessage(ex.getMessage()).setPositiveButton("OK",null).show();});}},"RouteImport").start();
+  }).setNegativeButton("Cancel",null).show();
+ }
+ void routeAddMenu(){
+  new AlertDialog.Builder(this).setTitle("Add route waypoint").setItems(new String[]{"Search fix / VOR / NDB","Enter coordinates + airway","Saved GPS fix / archive","Home UK","CZ Home","Current GPS position","Paste waypoint / airway rows"},(d,i)->{
+   if(i==0)routeLookup(false,this::addRoutePoint);else if(i==1)routeCoordinate("",false,this::addRoutePoint);
+   else if(i==2){List<WaypointBook.Fix> rows=waypointBook.all();if(rows.isEmpty()){notice("No saved fixes");return;}String[] labels=new String[rows.size()];for(int k=0;k<rows.size();k++)labels[k]=rows.get(k).name;new AlertDialog.Builder(this).setItems(labels,(x,k)->{WaypointBook.Fix f=rows.get(k);addRoutePoint(new RoutePlan.Point(f.name,f.lat,f.lon));}).show();}
+   else if(i==3||i==4)addRoutePoint(new RoutePlan.Point(waypointLabels[i-3],waypointLat[i-3],waypointLon[i-3]));
+   else if(i==5){if(!freshDistanceFix()){notice("Wait for fresh GPS");return;}addRoutePoint(new RoutePlan.Point("GPS FIX",machLat,machLon));}
+   else routeImportPoints();
+  }).setNegativeButton("Cancel",null).show();
+ }
+ void routePresets(){
+  new AlertDialog.Builder(this).setTitle("Load observation route").setMessage("Historical or supplied routes, not validated current routes. Replaces current route.").setPositiveButton("CHOOSE",(d,w)->new AlertDialog.Builder(this).setItems(new String[]{"LKMT → EGSS (historical abbreviated)","LKPR → EGSS (historical)","EGSS → LKMT (your route string)"},(x,i)->{if(i==2)RoutePresets.loadReturn(route);else RoutePresets.load(route,i==0);routeEditDone();}).show()).setNegativeButton("Cancel",null).show();
+ }
+ void routeOptions(){
+  new AlertDialog.Builder(this).setTitle("Flight computer / ROUTE").setItems(new String[]{"Set origin airport","Set destination airport","Add waypoint / airway","Import route string","Load preset route","View / edit legs","Show route string",routeAutoNext?"GPS auto next: ON":"GPS auto next: OFF","Clear route"},(d,i)->{
+   if(i==0||i==1)routeLookup(true,p->{if(i==0)route.origin(p);else route.destination(p);routeEditDone();});
+   else if(i==2)routeAddMenu();else if(i==3)routeImportString();else if(i==4)routePresets();else if(i==5)routeLegs();else if(i==6)new AlertDialog.Builder(this).setTitle("Route text / reference only").setMessage(route.routeText.isEmpty()?"Imported text not available for edited route. See LEGS.":route.routeText).setPositiveButton("OK",null).show();
+   else if(i==7){routeAutoNext=!routeAutoNext;routeProximity.reset();saveRoute();notice(routeAutoNext?"Auto next enabled: observation within 0.6 NM only":"Manual leg sequencing");}
+   else new AlertDialog.Builder(this).setTitle("Clear current route?").setMessage("Stored GPS fixes and imported fix catalogue remain.").setPositiveButton("CLEAR",(x,w)->{route.clear();routeEditDone();}).setNegativeButton("Cancel",null).show();
+  }).setNegativeButton("Close",null).show();
+ }
+ void routeLegs(){
+  List<RoutePlan.Point> legs=route.legs();if(legs.isEmpty()){routeAddMenu();return;}
+  String[] rows=new String[legs.size()];for(int i=0;i<rows.length;i++){RoutePlan.Point p=legs.get(i);rows[i]=(i==route.activeIndex()?"▶ ":"")+p.name+"  /  "+p.airway;}
+  new AlertDialog.Builder(this).setTitle("LEGS • named points only").setItems(rows,(d,i)->{RoutePlan.Point p=legs.get(i);new AlertDialog.Builder(this).setTitle(p.name+" / "+p.airway).setMessage(String.format(Locale.US,"Reference %.5f, %.5f",p.lat,p.lon)).setPositiveButton("SELECT LEG",(x,w)->{if(!route.select(i)){notice("Set origin and destination");return;}autoHsi();routeProximity.reset();distanceMode=6;runwayObserver=false;attitudeDemo=false;attitudeIls=true;saveRoute();save();}).setNeutralButton(i<route.via().size()?"REMOVE":"CLOSE",(x,w)->{if(i<route.via().size()){route.remove(i);routeEditDone();}}).setNegativeButton("Cancel",null).show();}).setNegativeButton("Close",null).show();
+ }
+ void routeArrival(){
+  if(route.destination()==null){notice("Set destination first");return;}
+  String code=route.destination().name;
+  new AlertDialog.Builder(this).setTitle("Arrival "+code+(route.arrivalRunway.isEmpty()?"":" / "+route.arrivalRunway)+" • GPS only").setItems(new String[]{"Select arrival runway for ADI (not ILS)","Load destination METAR / QNH","Load departure METAR / QNH","SID / STAR reference labels"},(d,i)->{
+   if(i==0)loadObservedRunways(code,true);else if(i==3){new AlertDialog.Builder(this).setTitle("Procedure labels only").setMessage("Departure runway "+route.departureRunway+" / SID "+route.sid+"\nArrival runway "+route.arrivalRunway+" / STAR "+route.star).setPositiveButton("OK",null).show();}else{
+    RoutePlan.Point p=i==1?route.destination():route.origin();if(p==null)return;
+    new AlertDialog.Builder(this).setTitle("METAR "+p.name).setMessage("Select this station? AUTO QNH may update the altimeter when a fresh report is available.").setPositiveButton("SELECT",(x,w)->{cancelNearest();airport=p.name;metT=0;temp=cloud=wind=vis="--";raw="No METAR";save();fetch();}).setNegativeButton("Cancel",null).show();
+   }
+  }).setNegativeButton("Close",null).show();
+ }
+ final WaypointBook waypointBook=new WaypointBook();
+ String fixKey="";
+ void loadFixes(android.content.SharedPreferences prefs){
+  fixKey=prefs.getString("fixKey","");
+  try{JSONArray a=new JSONArray(prefs.getString("waypointBook","[]"));
+   for(int i=0;i<a.length();i++){JSONObject j=a.getJSONObject(i);
+    try{waypointBook.add(new WaypointBook.Fix(j.getString("key"),j.getString("name"),j.getDouble("lat"),j.getDouble("lon"),j.getLong("time"),j.getBoolean("archived")));}catch(Exception ignored){}
+   }
+  }catch(Exception e){notice("Saved GPS fixes could not be read");}
+ }
+ boolean saveFixes(){
+  try{JSONArray a=new JSONArray();for(WaypointBook.Fix f:waypointBook.all()){JSONObject j=new JSONObject();j.put("key",f.key).put("name",f.name).put("lat",f.lat).put("lon",f.lon).put("time",f.time).put("archived",f.archived);a.put(j);}
+   if(getPreferences(0).edit().putString("waypointBook",a.toString()).commit())return true;notice("Could not save waypoint storage");
+  }catch(Exception e){notice("Could not save waypoint storage");}
+  return false;
+ }
+ String fixDate(long millis){return new java.text.SimpleDateFormat("dd MMM HH:mm",Locale.US).format(new java.util.Date(millis));}
+ void markFix(){
+  if(!freshDistanceFix()){notice("Wait for a fresh accurate GPS fix");return;}
+  final double lat=machLat,lon=machLon;final long time=System.currentTimeMillis();
+  String suggested="FIX "+fixDate(time);
+  EditText e=new EditText(this);e.setSingleLine(true);e.setText(suggested);e.selectAll();
+  e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
+  new AlertDialog.Builder(this).setTitle("Mark GPS fix").setMessage(String.format(Locale.US,"Captured %.5f, %.5f",lat,lon)).setView(e)
+   .setPositiveButton("SAVE",(d,w)->{
+     String n=e.getText().toString().trim();if(n.isEmpty())n=suggested;
+     WaypointBook.Fix f=new WaypointBook.Fix(java.util.UUID.randomUUID().toString(),n,lat,lon,time,false);
+     java.util.List<WaypointBook.Fix> before=waypointBook.all();waypointBook.add(f);if(!saveFixes()){waypointBook.replaceAll(before);return;}fixKey=f.key;selectDistance(5);
+   }).setNegativeButton("Cancel",null).show();
+ }
+ void savedFixes(boolean archived){
+  java.util.List<WaypointBook.Fix> rows=waypointBook.list(archived);
+  if(rows.isEmpty()){notice(archived?"No archived fixes":"No active fixes. Mark GPS fix first.");return;}
+  String[] labels=new String[rows.size()];
+  for(int i=0;i<rows.size();i++){WaypointBook.Fix f=rows.get(i);double nm=distanceTo(f.lat,f.lon,SystemClock.elapsedRealtime());labels[i]=f.name+" / "+fixDate(f.time)+(Double.isFinite(nm)?String.format(Locale.US," / %.1f NM",nm):"");}
+  new AlertDialog.Builder(this).setTitle(archived?"Archived GPS fixes":"Active GPS fixes").setItems(labels,(d,i)->{
+   WaypointBook.Fix f=rows.get(i);
+   if(!archived){fixKey=f.key;selectDistance(5);return;}
+   new AlertDialog.Builder(this).setTitle(f.name).setItems(new String[]{"Use as DME target","Restore to active list"},(x,j)->{
+    if(j==1){java.util.List<WaypointBook.Fix> before=waypointBook.all();waypointBook.restore(f.key);if(!saveFixes()){waypointBook.replaceAll(before);return;}}
+    fixKey=f.key;selectDistance(5);
+   }).setNegativeButton("Cancel",null).show();
+  }).setNegativeButton("Close",null).show();
+ }
+ void clearActiveFixes(){
+  int count=waypointBook.list(false).size();if(count==0){notice("No active fixes to archive");return;}
+  new AlertDialog.Builder(this).setTitle("Clear active fixes?").setMessage("Move "+count+" fixes to archive. Nothing is deleted. Home, CZ home and radio reference selections are unchanged.")
+   .setPositiveButton("ARCHIVE",(d,w)->{WaypointBook.Fix old=waypointBook.get(fixKey);java.util.List<WaypointBook.Fix> before=waypointBook.all();waypointBook.archiveAll();if(!saveFixes()){waypointBook.replaceAll(before);return;}if(distanceMode==5&&old!=null&&!old.archived){fixKey="";selectDistance(0);}else{save();face.invalidate();}notice("Active list cleared. All fixes retained in archive.");})
+   .setNegativeButton("Cancel",null).show();
+ }
+ void chooseVor(){
+  EditText e=new EditText(this);e.setSingleLine(true);e.setHint("VOR ident or name");
+  new AlertDialog.Builder(this).setTitle("GPS VOR reference").setView(e)
+   .setPositiveButton("SEARCH",(d,w)->{String q=e.getText().toString().trim();if(q.isEmpty()){notice("Enter VOR ident or name");return;}loadVor(q,false,false);})
+   .setNegativeButton("Cancel",null).show();
+ }
+ void loadVor(String query,boolean restore,boolean nearest){
+  if(nearest&&!freshDistanceFix()){notice("Wait for a fresh accurate GPS fix");return;}
+  int token=++vorToken;
+  final double lat=machLat,lon=machLon,acc=gpsAccuracy;
+  final long age=SystemClock.elapsedRealtime()-gpsT;
+  new Thread(()->{
+   java.util.List<VorLookup> found;
+   try(java.io.Reader rd=new java.io.InputStreamReader(getAssets().open("nav-vor.tsv"),"UTF-8")){found=VorLookup.search(rd,query,restore,nearest,lat,lon,acc,age);}
+   catch(Exception e){found=java.util.Collections.emptyList();}
+   final java.util.List<VorLookup> rows=found;
+   runOnUiThread(()->{
+    if(isFinishing()||isDestroyed()||token!=vorToken)return;
+    if(restore){if(!rows.isEmpty())vorTarget=rows.get(0);face.invalidate();return;}
+    if(page!=6)return;
+    if(rows.isEmpty()){notice("VOR not found / database unavailable");return;}
+    if(rows.size()>50){notice("Enter a more specific VOR name or ident");return;}
+    String[] labels=new String[rows.size()];
+    for(int i=0;i<rows.size();i++){VorLookup v=rows.get(i);labels[i]=v.ident+" "+v.type+" "+v.country+" "+v.frequency+" "+v.name+(nearest?String.format(Locale.US," / %.1f NM",DistanceMath.nm(lat,lon,v.lat,v.lon,acc,age)):"");}
+    new AlertDialog.Builder(this).setTitle(nearest?"Nearest VOR references":"Select VOR reference").setItems(labels,(d,i)->{
+     if(token!=vorToken||page!=6)return;
+     vorTarget=rows.get(i);vorKey=vorTarget.key;selectDistance(2);
+    }).show();
+   });
+  },"VorLookup").start();
+ }
+ String ndbKey="";
+ DistanceMath.Ndb ndbTarget;
+ int ndbToken;
+ double distanceTo(double targetLat,double targetLon,long now){
+  return gpsT<=0?Double.NaN:DistanceMath.nm(machLat,machLon,targetLat,targetLon,gpsAccuracy,now-gpsT);
+ }
+ String runwayDistance(long now){
+  if(observedRunway==null)return "";
+  double nm=distanceTo(observedRunway.lat,observedRunway.lon,now);
+  return Double.isFinite(nm)&&nm<999.95?String.format(Locale.US,"%.1f NM",nm):"";
+ }
+ void chooseNdb(){
+  EditText e=new EditText(this);e.setSingleLine(true);e.setHint("NDB ident or name");
+  new AlertDialog.Builder(this).setTitle("GPS NDB distance").setMessage("Select a beacon by reference data, not radio reception.").setView(e)
+   .setPositiveButton("SEARCH",(d,w)->{String q=e.getText().toString().trim();if(q.isEmpty()){notice("Enter an NDB ident or name");return;}loadNdb(q,false);}).setNegativeButton("Cancel",null).show();
+ }
+ void loadNdb(String query,boolean restore){
+  int token=++ndbToken;
+  new Thread(()->{
+   java.util.List<DistanceMath.Ndb> found;
+   try(java.io.Reader rd=new java.io.InputStreamReader(getAssets().open("nav-ndb.tsv"),"UTF-8")){found=DistanceMath.search(rd,query,restore);}
+   catch(Exception e){found=java.util.Collections.emptyList();}
+   final java.util.List<DistanceMath.Ndb> rows=found;
+   runOnUiThread(()->{
+    if(isFinishing()||isDestroyed()||token!=ndbToken)return;
+    if(restore){if(!rows.isEmpty())ndbTarget=rows.get(0);face.invalidate();return;}
+    if(page!=6)return;
+    if(rows.isEmpty()){notice("NDB not found / database unavailable");return;}
+    if(rows.size()>50){notice("Too many results; enter a more specific name or ident");return;}
+    String[] labels=new String[rows.size()];for(int i=0;i<rows.size();i++){DistanceMath.Ndb r=rows.get(i);labels[i]=r.ident+" "+r.name+" ("+r.country+")";}
+    new AlertDialog.Builder(this).setTitle("Select NDB reference").setItems(labels,(d,i)->{
+     if(token!=ndbToken||page!=6)return;
+     ndbTarget=rows.get(i);ndbKey=ndbTarget.key;selectDistance(1);
+    }).show();
+   });
+  },"NdbLookup").start();
+ }
+ void distanceOptions(){
+  String[] items={"Nearest VOR","Search VOR","Home UK (Bracknell)","CZ home (Kolonie)","Use selected runway","Choose airport / runway","Choose NDB","Mark GPS fix","Active GPS fixes","Archived GPS fixes","Clear active fixes","Refine home GPS","Refine CZ home GPS",attitudeNight?"Day illumination":"Night illumination","Active FMC waypoint","GPS satellite status","Distance unit: "+DistanceMath.unitLabel(dmeUnit),"Decimal places: "+dmeDecimals,"Trip return DME / options"};
+  new AlertDialog.Builder(this).setTitle("GPS distance / not radio DME").setItems(items,(d,i)->{
+   switch(i){
+    case 0:loadVor("",false,true);break;
+    case 1:chooseVor();break;
+    case 2:selectDistance(3);break;
+    case 3:selectDistance(4);break;
+    case 4:if(observedRunway==null){chooseObservedAirport();return;}selectDistance(0);break;
+    case 5:chooseObservedAirport();break;
+    case 6:chooseNdb();break;
+    case 7:markFix();break;
+    case 8:savedFixes(false);break;
+    case 9:savedFixes(true);break;
+    case 10:clearActiveFixes();break;
+    case 11:editWaypoint(0);break;
+    case 12:editWaypoint(1);break;
+    case 13:attitudeNight=!attitudeNight;save();face.invalidate();break;
+    case 14:if(route.target()==null){notice("Execute route first");return;}selectDistance(6);break;
+    case 15:satelliteDetails();break;
+    case 16:chooseDmeUnit();break;
+    case 17:toggleDmeDecimals();break;
+    case 18:returnOptions();break;
+   }
+  }).setNegativeButton("Close",null).show();
+ }
+ void attitudeOptions(){
+  String[] items={"Set current position as level","Reset to screen-up level",attitudeDemo?"Stop demonstration / live tilt":"Start pitch and bank demonstration",attitudeNight?"Day illumination":"Night illumination",attitudeIls?"Hide ILS needles":"Show ILS needles","Select airport / observed runway",runwayLinked()?"Disable GPS runway observation":"Enable selected runway observation",attitudePowered?"Switch gyro OFF":"Switch gyro ON","Gyro rundown: "+(gyroRundownSeconds/60)+" min",ilsFlicker?"Demo needle flicker: ON":"Demo needle flicker: OFF","Test DH lamp","Shared DME / HSI needles"};
+  new AlertDialog.Builder(this).setTitle("Classic attitude indicator").setItems(items,(d,i)->{
+   if(i==0){calibrateAttitude();return;}
+   if(i==1){attitude.resetMount();cageStart=0;cagePrior=null;save();notice("Screen-up reference restored");}
+   if(i==2){if(!attitudePowered){notice("Switch gyro ON first");return;}attitudeDemo=!attitudeDemo;attitudeDemoStart=SystemClock.elapsedRealtime();cageStart=0;cagePrior=null;}
+   if(i==3){attitudeNight=!attitudeNight;save();}
+   if(i==4){attitudeIls=!attitudeIls;save();}
+   if(i==5){chooseObservedAirport();return;}
+   if(i==7){toggleGyroPower();return;}
+   if(i==8){new AlertDialog.Builder(this).setTitle("Simulated gyro rundown").setSingleChoiceItems(new String[]{"1 minute (60 seconds)","2 minutes (120 seconds)"},gyroRundownSeconds==60?0:1,(choice,j)->{gyroRundownSeconds=j==0?60:120;save();choice.dismiss();notice("Rundown set to "+(gyroRundownSeconds/60)+" min for next power-off");}).setNegativeButton("Cancel",null).show();return;}
+   if(i==9){ilsFlicker=!ilsFlicker;save();notice(ilsFlicker?"Demo signal-loss flicker enabled":"Demo signal-loss flicker disabled");}
+   if(i==11){trackOptions();return;}
+   if(i==10){if(!attitudePowered){notice("Switch gyro ON first");return;}dhTestUntil=SystemClock.elapsedRealtime()+3000;face.invalidate();return;}
+   if(i==6){if(!runwayLinked()){if(observedRunway==null){chooseObservedAirport();return;}selectDistance(0);}else{runwayObserver=false;autoHsi();save();trackReading(SystemClock.elapsedRealtime());}}
+   face.invalidate();
+  }).setNegativeButton("Close",null).show();
+ }
+ void attitudeSample(SensorEvent event){
+  if(!active||!attitudePowered||attitudeSensor==null||event.sensor!=attitudeSensor)return;
+  if(event.sensor.getType()==Sensor.TYPE_GRAVITY){
+   if(event.values.length<3)return;
+   attitude.update(event.values[0],event.values[1],event.values[2],event.timestamp);
+  }else{
+   if(event.values.length<3)return;
+   SensorManager.getRotationMatrixFromVector(attitudeMatrix,event.values);
+   attitude.update(attitudeMatrix[6],attitudeMatrix[7],attitudeMatrix[8],event.timestamp);
+  }
+  if(page==5)face.postInvalidateOnAnimation();
+ }
+
+ boolean asiDemo=false,asiNight=false;
+ // All mutable air-data state is owned by the UI thread.
+ boolean machEnabled=true,machOnline=false,machLoading=false;
+ double machLat=Double.NaN,machLon=Double.NaN,machHeight=Double.NaN,machTrack=Double.NaN;
+ double lastWeatherLat=Double.NaN,lastWeatherLon=Double.NaN;boolean machSpeedReliable=true;
+ long lastWeatherAttempt=0;int weatherGeneration=0;
+ WindsAloft.Profile windProfile;
+ String weatherStatus="Online winds disabled";
+ static final class MachReading {
+  final double mach,tasKt,tempK,windFrom,windKt; final String source,details;
+  MachReading(double m,double tas,double temp,double from,double wind,String src,String d){mach=m;tasKt=tas;tempK=temp;windFrom=from;windKt=wind;source=src;details=d;}
+ }
+ MachReading unavailableMach(String reason){return new MachReading(Double.NaN,Double.NaN,Double.NaN,Double.NaN,Double.NaN,"NO EST",reason);}
+ MachReading estimateMach(){
+  if(!machEnabled)return unavailableMach("Estimated Mach disabled");
+  if(!speedValid()||!machSpeedReliable||!Double.isFinite(machHeight))return unavailableMach("Fresh GPS speed and altitude needed");
+  long now=System.currentTimeMillis();
+  double speedMs=gs*MachMath.KT_TO_MS;
+  if(machOnline&&windProfile!=null&&Double.isFinite(machTrack)&&gs>=5&&windProfile.usable(machLat,machLon,now)){
+   MachMath.Air a=windProfile.airAt(machHeight);
+   if(a!=null){
+    double tas=MachMath.horizontalAirSpeed(speedMs,machTrack,a.eastMs,a.northMs);
+    double windKt=Math.hypot(a.eastMs,a.northMs)/MachMath.KT_TO_MS;
+    double dir=(Math.toDegrees(Math.atan2(-a.eastMs,-a.northMs))+360)%360;
+    return new MachReading(MachMath.mach(tas,a.kelvin),tas/MachMath.KT_TO_MS,a.kelvin,dir,windKt,"WX EST","Open-Meteo forecast; horizontal TAS; nearest forecast hour");
+   }
+  }
+  double k=MachMath.isaKelvin(machHeight);
+  if(!Double.isFinite(k))return unavailableMach("Altitude outside supported ISA estimate");
+  return new MachReading(MachMath.mach(speedMs,k),Double.NaN,k,Double.NaN,Double.NaN,"ISA GS","Ground speed divided by ISA speed of sound; wind unknown");
+ }
+ void maybeWeather(){
+  if(!active||page!=4||asiDemo||!machEnabled||!machOnline||machLoading||!speedValid()||!Double.isFinite(machHeight)||!Double.isFinite(machLat)||!Double.isFinite(machLon))return;
+  long now=SystemClock.elapsedRealtime();
+  boolean moved=Double.isFinite(lastWeatherLat)&&MachMath.distanceKm(machLat,machLon,lastWeatherLat,lastWeatherLon)>=35;
+  if(lastWeatherAttempt>0&&now-lastWeatherAttempt<600000&&!(moved&&now-lastWeatherAttempt>=120000))return;
+  lastWeatherAttempt=now;lastWeatherLat=machLat;lastWeatherLon=machLon;machLoading=true;weatherStatus="Fetching forecast";
+  final int id=++weatherGeneration;final double lat=machLat,lon=machLon;
+  new Thread(()->{
+   WindsAloft.Profile result=null;try{result=WindsAloft.fetch(lat,lon);}catch(Exception ignored){}
+   final WindsAloft.Profile got=result;
+   runOnUiThread(()->{
+    if(id!=weatherGeneration)return;
+    machLoading=false;if(!machOnline)return;
+    if(got!=null){windProfile=got;weatherStatus="Forecast received";}else weatherStatus="Forecast unavailable; ISA fallback";
+    if(active)face.invalidate();
+   });
+  },"WindsAloft").start();
+ }
+ void machMenu(){
+  String[] items={machEnabled?"Turn estimated Mach off":"Turn estimated Mach on",machOnline?"Disable online winds":"Enable online winds (optional)","Mach estimate details"};
+  new AlertDialog.Builder(this).setTitle("Estimated Mach").setItems(items,(d,i)->{
+   if(i==0){machEnabled=!machEnabled;save();face.invalidate();maybeWeather();}
+   else if(i==1){
+    if(machOnline){machOnline=false;windProfile=null;machLoading=false;weatherGeneration++;weatherStatus="Online winds disabled";save();face.invalidate();}
+    else new AlertDialog.Builder(this).setTitle("Online forecast consent").setMessage("Allow Open-Meteo forecast requests using your GPS latitude/longitude rounded to 0.1 degree while this instrument is open? No account or API key. Data is forecast, not measured aircraft air data. You can turn this off anytime.").setPositiveButton("Enable",(a,b)->{machOnline=true;lastWeatherAttempt=0;weatherStatus="Waiting for GPS";save();maybeWeather();face.invalidate();}).setNegativeButton("Cancel",null).show();
+   }else machDetails();
+  }).setNegativeButton("Close",null).show();
+ }
+ void machDetails(){
+  MachReading a=estimateMach();StringBuilder m=new StringBuilder();
+  m.append(a.details).append("\n\n").append(weatherStatus);
+  if(Double.isFinite(a.mach))m.append(String.format(Locale.US,"\nEstimated Mach %.3f\nGPS speed %.1f kt\nGPS altitude %.0f ft\nTemperature %.1f °C",a.mach,gs,machHeight*3.280839895,a.tempK-273.15));
+  if(Double.isFinite(a.tasKt))m.append(String.format(Locale.US,"\nEstimated horizontal TAS %.1f kt\nWind from %.0f° / %.0f kt",a.tasKt,a.windFrom,a.windKt));
+  if("WX EST".equals(a.source)&&windProfile!=null){Calendar valid=Calendar.getInstance(TimeZone.getTimeZone("UTC"));valid.setTimeInMillis(windProfile.validMs);m.append(String.format(Locale.US,"\nForecast valid %tR UTC",valid));}
+  m.append("\n\nGPS altitude may use the WGS84 ellipsoid. Estimates omit vertical wind and vertical airspeed. Do not use for navigation or flight control.");
+  new AlertDialog.Builder(this).setTitle("Mach estimate details").setMessage(m.toString()).setPositiveButton("OK",null).show();
+ }
+ double demoSpeed=277.6,demoMach=.78,demoLimit=390;
+ final double[] asiBugs={125,155,210};
+ void asiOptions(){
+  String[] items={asiDemo?"Use live GPS ground speed":"Start instrument simulation","Speed units",asiNight?"Day illumination":"Night illumination","Set speed reference bugs",asiDemo?"Set simulated speed / Mach":"GPS status",asiDemo?"Set simulated limit needle":"Estimated Mach settings"};
+  new AlertDialog.Builder(this).setTitle("Airspeed instrument").setItems(items,(d,i)->{
+   switch(i){
+    case 0:asiDemo=!asiDemo;face.resetAsi();face.invalidate();maybeWeather();break;
+    case 1:chooseSpeed();break;
+    case 2:asiNight=!asiNight;save();face.invalidate();break;
+    case 3:asiBugMenu();break;
+    case 4:if(asiDemo)asiDemoControls();else new AlertDialog.Builder(this).setMessage(speedValid()?"GPS ground speed available":"Waiting for a fresh GPS speed fix. Enable location and allow precise location permission.").setPositiveButton("OK",null).show();break;
+    case 5:if(asiDemo)asiAdjust("Simulated limit (knots)",demoLimit,60,400,1,v->{demoLimit=v;save();face.invalidate();});else machMenu();break;
+   }
+  }).setNegativeButton("Close",null).show();
+ }
+ interface AsiValue {void set(double v);}
+ void asiAdjust(String title,double initial,int min,int max,int multiplier,AsiValue update){
+  LinearLayout box=new LinearLayout(this);box.setOrientation(1);box.setPadding(16,0,16,0);
+  TextView label=new TextView(this);box.addView(label);SeekBar slider=new SeekBar(this);box.addView(slider);
+  slider.setMax((max-min)*multiplier);slider.setProgress((int)Math.round((initial-min)*multiplier));
+  label.setText(String.format(Locale.US,"%.2f",initial));
+  slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onProgressChanged(SeekBar s,int progress,boolean user){double v=min+progress/(double)multiplier;label.setText(String.format(Locale.US,"%.2f",v));if(user)update.set(v);}
+   public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){}
+  });
+  new AlertDialog.Builder(this).setTitle(title).setView(box).setPositiveButton("Done",null).show();
+ }
+ void asiBugMenu(){
+  String[] labels=new String[3];for(int i=0;i<3;i++)labels[i]=String.format(Locale.US,"Bug %d: %.0f %s",i+1,asiBugs[i]*AirspeedMath.factor(speedUnit),speedUnits[speedUnit]);
+  new AlertDialog.Builder(this).setTitle("Reference markers").setItems(labels,(d,i)->asiAdjust("Bug "+(i+1)+" (knots)",asiBugs[i],60,400,1,v->{asiBugs[i]=v;save();face.invalidate();})).setNegativeButton("Close",null).show();
+ }
+ void asiDemoControls(){
+  new AlertDialog.Builder(this).setTitle("Simulation").setItems(new String[]{"Speed (knots)","Mach × 100","Accelerate / decelerate test"},(d,i)->{
+   if(i==0)asiAdjust("Speed (knots)",demoSpeed,0,400,10,v->{face.sweepStart=0;demoSpeed=v;face.invalidate();});
+   else if(i==1)asiAdjust("Mach × 100",demoMach*100,0,99,10,v->{demoMach=v/100;face.invalidate();});
+   else face.runDemoSweep();
+  }).setNegativeButton("Close",null).show();
+ }
+ Face face; SensorManager sm; LocationManager lm; Handler h=new Handler(); double pressure=Double.NaN,qnh=1013.25,alt=Double.NaN,gps=Double.NaN,gs=Double.NaN,vsi=Double.NaN,last=Double.NaN; long lastT=0,gpsT=0,metT=0,pressureT=0; boolean active=false; boolean useGps=false,auto=true,std=false; int requestId=0; int page=0; int speedUnit=0; final String[] speedUnits={"kt","mph","km/h"}; double speed(){return gs*(speedUnit==1?1.150779448:speedUnit==2?1.852:1.0);} boolean speedValid(){return Double.isFinite(gs)&&gs>=0&&gpsT>0&&SystemClock.elapsedRealtime()-gpsT>=0&&SystemClock.elapsedRealtime()-gpsT<15000;} String speedText(){return (speedValid()?String.format(Locale.US,"%.0f",speed()):"--")+" "+speedUnits[speedUnit];} void cycleSpeed(){speedUnit=(speedUnit+1)%3;save();face.invalidate();} void chooseSpeed(){new AlertDialog.Builder(this).setTitle("Speed units").setSingleChoiceItems(new String[]{"Knots (kt)","Miles per hour (mph)","Kilometres per hour (km/h)"},speedUnit,(d,i)->{speedUnit=i;save();face.invalidate();d.dismiss();}).setNegativeButton("Cancel",null).show();} String airport="EGLL",temp="--",cloud="--",wind="--",vis="--",raw="No METAR",status="Waiting"; final String[] airports={"EGLL","EGSS","LKMT","LKPR","FACT"}; final String[] names={"London Heathrow","London Stansted","Ostrava","Prague","Cape Town"}; final String[] rwys={"09/27 L/R","04/22","04/22","06/24 · 12/30","01/19"};
+ public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(128);getWindow().getDecorView().setSystemUiVisibility(5894);android.content.SharedPreferences p=getPreferences(0);restoreAttitudePrefs(p);loadRoute(p);restoreTripPrefs(p);dmeUnit=DistanceMath.distanceUnit(p.getInt("dmeUnit",0));dmeDecimals=DistanceMath.decimalPlaces(p.getInt("dmeDecimals",1));page=Math.max(0,Math.min(9,p.getInt("page",0)));asiNight=p.getBoolean("asiNight",false);attitudeNight=p.getBoolean("attitudeNight",false);attitudeIls=p.getBoolean("attitudeIls",true);ilsFlicker=p.getBoolean("ilsFlicker",true);observedAirport=p.getString("observedAirport","");observedId=p.getString("observedId","");runwayObserver=p.getBoolean("runwayObserver",false);distanceMode=Math.max(0,Math.min(7,p.getInt("distanceMode",p.getBoolean("dmeNdb",false)?1:0)));vorKey=p.getString("vorKey","");loadFixes(p);for(int i=0;i<2;i++){if(p.getBoolean("waypointAdjusted"+i,false)){double la=Double.longBitsToDouble(p.getLong("waypointLat"+i,0)),lo=Double.longBitsToDouble(p.getLong("waypointLon"+i,0));if(DistanceMath.position(la,lo)){waypointLat[i]=la;waypointLon[i]=lo;waypointAdjusted[i]=true;}}}ndbKey=p.getString("ndbKey","");machEnabled=p.getBoolean("machEnabled",true);machOnline=p.getBoolean("machOnline",false);demoLimit=Math.max(60,Math.min(400,p.getFloat("asiLimit",390)));for(int i=0;i<3;i++)asiBugs[i]=Math.max(60,Math.min(400,p.getFloat("asiBug"+i,(float)asiBugs[i])));speedUnit=Math.max(0,Math.min(2,p.getInt("speedUnit",0)));airport=p.getString("airport","EGLL");qnh=Double.longBitsToDouble(p.getLong("qnh",Double.doubleToLongBits(1013.25)));auto=p.getBoolean("auto",true);std=p.getBoolean("std",false);useGps=p.getBoolean("gps",false);face=new Face();setContentView(face);if(!observedAirport.isEmpty()&&!observedId.isEmpty())loadObservedRunways(observedAirport,false);if(!ndbKey.isEmpty())loadNdb(ndbKey,true);if(!vorKey.isEmpty())loadVor(vorKey,true,false);sm=(SensorManager)getSystemService(SENSOR_SERVICE);lm=(LocationManager)getSystemService(LOCATION_SERVICE);if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=0)requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},1);}
+ void save(){android.content.SharedPreferences.Editor ed=getPreferences(0).edit();ed.putInt("dmeUnit",dmeUnit).putInt("dmeDecimals",dmeDecimals).putBoolean("attitudePowered",attitudePowered).putInt("gyroRundownSeconds",gyroRundownSeconds);double[] mount=attitude.mount();for(int j=0;j<mount.length;j++)ed.putLong("attMount"+j,Double.doubleToLongBits(mount[j]));for(int i=0;i<2;i++){ed.putBoolean("waypointAdjusted"+i,waypointAdjusted[i]).putLong("waypointLat"+i,Double.doubleToLongBits(waypointLat[i])).putLong("waypointLon"+i,Double.doubleToLongBits(waypointLon[i]));}ed.putInt("page",page).putInt("speedUnit",speedUnit).putString("airport",airport).putLong("qnh",Double.doubleToLongBits(qnh)).putBoolean("std",std).putBoolean("auto",auto).putBoolean("gps",useGps).putBoolean("asiNight",asiNight).putBoolean("attitudeNight",attitudeNight).putBoolean("attitudeIls",attitudeIls).putBoolean("runwayObserver",runwayObserver).putBoolean("ilsFlicker",ilsFlicker).putString("observedAirport",observedAirport).putString("observedId",observedId).putBoolean("dmeNdb",distanceMode==1).putInt("distanceMode",distanceMode).putString("vorKey",vorKey).putString("fixKey",fixKey).putString("ndbKey",ndbKey).putBoolean("machEnabled",machEnabled).putBoolean("machOnline",machOnline).putFloat("asiLimit",(float)demoLimit).putFloat("asiBug0",(float)asiBugs[0]).putFloat("asiBug1",(float)asiBugs[1]).putFloat("asiBug2",(float)asiBugs[2]).apply();}
+ Runnable tick=new Runnable(){public void run(){maybeWeather();face.invalidate();h.postDelayed(this,1000);}}; Runnable refresh=new Runnable(){public void run(){fetch();h.postDelayed(this,1800000);}};
+ protected void onResume(){super.onResume();active=true;pressureT=0;getWindow().getDecorView().setSystemUiVisibility(5894);Sensor s=sm.getDefaultSensor(Sensor.TYPE_PRESSURE);if(s!=null)sm.registerListener(this,s,SensorManager.SENSOR_DELAY_NORMAL);startGps();startAttitude();startSlip();h.post(tick);h.post(refresh);}
+ protected void onPause(){super.onPause();if(hsiEdit)lockHsi();active=false;if(returnNav!=null)returnNav.resetEvidence();stopGnss();routeProximity.reset();suspendSlip();suspendAttitude();cancelNearest();face.resetAnimation();face.resetAsi();gs=Double.NaN;gpsT=0;sm.unregisterListener(this);lm.removeUpdates(this);h.removeCallbacks(tick);h.removeCallbacks(refresh);save();}
+ void startGps(){if(!active)return;try{if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==0){lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,this);startGnss();}}catch(Exception e){}}
+ public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);startGps();}
+ public void onLocationChanged(Location l){
+  long fixMs=l.getElapsedRealtimeNanos()/1000000L;
+  long age=SystemClock.elapsedRealtime()-fixMs;
+  if(age<0||age>=15000)return;
+  gps=l.hasAltitude()?l.getAltitude()*3.280839895:Double.NaN;
+  observerMsl=Double.NaN;observerMslAcc=Double.NaN;
+  if(Build.VERSION.SDK_INT>=34&&l.hasMslAltitude()&&l.hasMslAltitudeAccuracy()){observerMsl=l.getMslAltitudeMeters();observerMslAcc=l.getMslAltitudeAccuracyMeters();}
+  gs=l.hasSpeed()?l.getSpeed()/MachMath.KT_TO_MS:Double.NaN;gpsT=fixMs;
+  machLat=l.getLatitude();machLon=l.getLongitude();gpsAccuracy=l.hasAccuracy()?l.getAccuracy():Float.POSITIVE_INFINITY;
+  if(active&&hsiTarget())trackReading(SystemClock.elapsedRealtime());
+  if(active&&!manualHsi()&&distanceMode==7&&returnNav!=null&&returnNav.sample(machLat,machLon,gpsAccuracy,age,fixMs)){saveTripPrefs();if(returnNav.target()==null)notice("Trip return complete");}
+  if(active&&!manualHsi()&&distanceMode==6&&routeAutoNext&&routeProximity.sample(route,machLat,machLon,gpsAccuracy,age,fixMs)){saveRoute();notice("FMC next waypoint: "+route.target().name);}
+  if(nearestBusy&&nearestWaitingFix&&recentPosition())beginNearest(requestId);
+  machHeight=l.hasAltitude()?l.getAltitude():Double.NaN;
+  if(Build.VERSION.SDK_INT>=34&&l.hasMslAltitude())machHeight=l.getMslAltitudeMeters();
+  if(l.hasVerticalAccuracy()&&l.getVerticalAccuracyMeters()>250&&!(Build.VERSION.SDK_INT>=34&&l.hasMslAltitude()))machHeight=Double.NaN;
+  machTrack=l.hasBearing()&&(!l.hasBearingAccuracy()||l.getBearingAccuracyDegrees()<=35)?l.getBearing():Double.NaN;
+  machSpeedReliable=!l.hasSpeedAccuracy()||l.getSpeedAccuracyMetersPerSecond()<=15;
+  maybeWeather();face.invalidate();
+ }public void onProviderEnabled(String p){}public void onProviderDisabled(String p){gnssQuality.clear();gs=Double.NaN;gpsT=0;face.invalidate();}public void onStatusChanged(String p,int s,Bundle b){}
+ public void onAccuracyChanged(Sensor s,int a){} public void onSensorChanged(SensorEvent e){if(e.sensor.getType()==Sensor.TYPE_ACCELEROMETER){if(active&&slipSensor!=null&&e.sensor==slipSensor&&e.values.length>=3&&slipBall.update(e.values[0],e.values[1],e.values[2],e.timestamp)&&page==5)face.invalidate();return;}if(e.sensor.getType()!=Sensor.TYPE_PRESSURE){attitudeSample(e);return;}long now=SystemClock.elapsedRealtime();double sample=e.values[0];if(!Double.isFinite(sample)||sample<=0)return;double dt=(now-pressureT)/1000.0;pressure=pressureT==0||Double.isNaN(pressure)||dt>5?sample:pressure+(sample-pressure)*(-Math.expm1(-Math.max(0,dt)/0.8));pressureT=now;double a=44330*(1-Math.pow(pressure/qnh,.190263))*3.280839895;long t=SystemClock.elapsedRealtime();if(t-lastT>=1000){if(lastT>0&&t-lastT<10000){double v=(a-last)*60000/(t-lastT);vsi=Double.isNaN(vsi)?v:.15*v+.85*vsi;}last=a;lastT=t;}alt=a;face.invalidate();}
+ boolean nearestBusy=false,nearestWaitingFix=false;float gpsAccuracy=Float.POSITIVE_INFINITY;
+ boolean recentPosition(){long age=SystemClock.elapsedRealtime()-gpsT;return gpsT>0&&age>=0&&age<15000&&gpsAccuracy<=1000&&Double.isFinite(machLat)&&Double.isFinite(machLon);}
+ void notice(String message){Toast.makeText(this,message,Toast.LENGTH_LONG).show();}
+ void cancelNearest(){if(nearestBusy){nearestBusy=false;nearestWaitingFix=false;requestId++;}}
+ void nearestQnh(){
+  if(nearestBusy){notice("Nearest METAR search already running");return;}
+  if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=0){notice("Allow precise GPS location, then hold QNH again");requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},1);return;}
+  final int id=++requestId;nearestBusy=true;nearestWaitingFix=!recentPosition();face.editQ=false;face.invalidate();
+  if(nearestWaitingFix){
+   notice("Waiting for GPS position");startGps();
+   h.postDelayed(()->{if(nearestBusy&&nearestWaitingFix&&id==requestId){cancelNearest();notice("No GPS fix. QNH unchanged.");face.invalidate();}},20000);
+  }else beginNearest(id);
+ }
+ void beginNearest(int id){
+  if(!nearestBusy||id!=requestId||!recentPosition())return;
+  nearestWaitingFix=false;final double lat=machLat,lon=machLon;notice("Finding nearest fresh METAR");
+  new Thread(()->{
+   MetarLookup.Report candidate=null;boolean error=false;
+   try{candidate=MetarLookup.nearest(lat,lon);}catch(Exception e){error=true;}
+   final MetarLookup.Report got=candidate;final boolean failed=error;
+   runOnUiThread(()->{
+    if(!nearestBusy||id!=requestId)return;
+    nearestBusy=false;
+    if(!active)return;
+    if(failed||got==null||!MetarLookup.fresh(got.observed,System.currentTimeMillis())){
+     notice(failed?"METAR unavailable. QNH unchanged.":"No fresh METAR within 250 km. QNH unchanged.");face.invalidate();return;
+    }
+    airport=got.icao;raw=got.raw;metT=got.observed;temp=got.temp;wind=got.wind;vis=got.visibility;cloud=got.cloud;
+    status="Nearest METAR";auto=true;std=false;
+    changeQ(got.qnh);
+    notice(String.format(Locale.US,"%s %.0f km | QNH %.1f hPa",airport,got.km,qnh));
+   });
+  },"NearestMETAR").start();
+ }
+ void changeQ(double q){qnh=q;lastT=0;vsi=Double.NaN;if(!Double.isNaN(pressure))alt=44330*(1-Math.pow(pressure/qnh,.190263))*3.280839895;save();face.invalidate();}
+ int index(){for(int i=0;i<airports.length;i++)if(airports[i].equals(airport))return i;return -1;}
+ String airportName(){int i=index();return i<0?"METAR station":names[i];}
+ String runway(){int i=index();return i<0?"--":rwys[i];}
+ void fetch(){if(nearestBusy)return;final int id=++requestId;final String a=airport;status="Fetching";new Thread(()->{try{HttpURLConnection c=(HttpURLConnection)new URL("https://aviationweather.gov/api/data/metar?ids="+a+"&format=json").openConnection();c.setRequestProperty("User-Agent","DME-Aviation/5.9 (personal METAR instrument)");c.setConnectTimeout(12000);c.setReadTimeout(12000);String body;try(java.io.InputStream in=c.getInputStream();java.util.Scanner sc=new java.util.Scanner(in,"UTF-8")){body=sc.useDelimiter("\\A").hasNext()?sc.next():"";}finally{c.disconnect();}JSONObject j=new JSONArray(body).getJSONObject(0);double q=MetarLookup.qnh(j.optString("rawOb",""));long time=j.optLong("obsTime",0)*1000;String t=j.optString("temp","--")+"°C",w=j.optString("wdir","--")+"° / "+j.optString("wspd","--")+" kt",v=j.optString("visib","--")+" SM",cl="--";JSONArray cs=j.optJSONArray("clouds");if(cs!=null&&cs.length()>0){JSONObject o=cs.getJSONObject(0);cl=o.optString("cover")+" "+o.optString("base","");}final String cc=cl;runOnUiThread(()->{if(id!=requestId||!airport.equals(a))return;temp=t;wind=w;vis=v;cloud=cc;raw=j.optString("rawOb","--");metT=time;status="METAR";if(auto&&MetarLookup.validQ(q)&&MetarLookup.fresh(time,System.currentTimeMillis()))changeQ(q);face.invalidate();});}catch(Exception e){runOnUiThread(()->{if(id==requestId&&airport.equals(a)){status="METAR unavailable";face.invalidate();}});}}).start();}
+ void airports(){
+  String[] choices=new String[airports.length+2];choices[0]="Nearest METAR / auto QNH";choices[1]="Manual QNH / STD";
+  System.arraycopy(airports,0,choices,2,airports.length);
+  new AlertDialog.Builder(this).setTitle("Airport / QNH").setItems(choices,(d,i)->{
+   if(i==0){nearestQnh();return;}if(i==1){cancelNearest();baro();return;}
+   cancelNearest();airport=airports[i-2];metT=0;temp=cloud=wind=vis="--";raw="No METAR";save();fetch();
+  }).show();
+ }
+ String mode(){return nearestBusy?"FIND":auto?"AUTO":std?"STD":"MAN";}
+ void manual(double v){cancelNearest();auto=false;std=false;changeQ(Math.max(850,Math.min(1100,Math.round(v*10)/10.0)));}
+ void automatic(){cancelNearest();face.editQ=false;auto=true;std=false;save();face.invalidate();fetch();}
+ void baro(){LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(20,0,20,0);TextView info=new TextView(this);info.setText(airport+" · "+mode()+" · "+face.age());layout.addView(info);final EditText e=new EditText(this);e.setSingleLine(true);e.setInputType(8194);e.setText(String.format(Locale.US,"%.2f",qnh));layout.addView(e);LinearLayout buttons=new LinearLayout(this);for(final double step:new double[]{-1,-.1,.1,1}){Button b=new Button(this);b.setText(String.format(Locale.US,"%+.1f",step));b.setTextSize(12);buttons.addView(b,new LinearLayout.LayoutParams(0,-2,1));b.setOnClickListener(v->{try{manual(Double.parseDouble(e.getText().toString())+step);e.setText(String.format(Locale.US,"%.1f",qnh));info.setText(airport+" · MAN");}catch(Exception ex){}});}layout.addView(buttons);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("BARO / QNH hPa").setView(layout).setPositiveButton("SET",null).setNegativeButton("AUTO",(d,w)->automatic()).setNeutralButton("STD",(d,w)->{auto=false;std=true;changeQ(1013.25);}).create();dialog.setOnShowListener(v->dialog.getButton(-1).setOnClickListener(b->{try{double q=Double.parseDouble(e.getText().toString());if(!Double.isNaN(q)&&q>=850&&q<=1100){manual(q);dialog.dismiss();return;}}catch(Exception ex){}e.setError("850–1100 hPa");}));dialog.show();}
+ class Face extends View {
+ double shownSpeed=Double.NaN,shownMach=Double.NaN;long asiFrame=0,sweepStart=0;boolean lastDemo=false;
+ void resetAsi(){shownSpeed=shownMach=Double.NaN;asiFrame=0;sweepStart=0;}
+ void runDemoSweep(){sweepStart=SystemClock.elapsedRealtime();invalidate();}
+ void asi(){
+  long now=SystemClock.elapsedRealtime();
+  if(asiDemo&&sweepStart>0){
+   double t=(now-sweepStart)/1000.0;
+   if(t>=16){sweepStart=0;demoSpeed=60;}else demoSpeed=60+320*(1-Math.abs(t/8-1));
+  }
+  double target=asiDemo?demoSpeed:speedValid()?gs:Double.NaN;
+  MachReading est=asiDemo?null:estimateMach();
+  double targetMach=asiDemo?demoMach:est.mach;
+  String machSource=asiDemo?"SIM":!machEnabled?"OFF":est.source;
+  double dt=(now-asiFrame)/1000.0;
+  if(asiFrame==0||lastDemo!=asiDemo){shownSpeed=target;shownMach=targetMach;}
+  else{shownSpeed=AirspeedMath.approach(shownSpeed,target,dt,.005);shownMach=AirspeedMath.approach(shownMach,targetMach,dt,.00005);}
+  lastDemo=asiDemo;asiFrame=now;
+  asiDial.draw(c,shownSpeed,shownMach,speedUnit,asiDemo,asiNight,asiBugs,demoLimit,!speedValid(),machSource);
+  if(active&&(sweepStart>0||(Double.isFinite(target)&&Math.abs(shownSpeed-target)>=.005)||(Double.isFinite(targetMach)&&Math.abs(shownMach-targetMach)>=.00005)))postInvalidateOnAnimation();
+ }
+ Canvas c;Paint p=new Paint(3);float downX,downY; boolean editQ=false,turning=false,knobGesture=false,moved=false; long downTime; float maxMove; double angle0,rotation,baseQ; int white=Color.WHITE,cream=0xfff2dfa0,blue=0xff609ac0,orange=0xffff963d,gray=0xffa5b6c4;Face(){super(Main.this);}void color(int v){p.setColor(v);p.setStyle(Paint.Style.FILL);p.setShader(null);}void txt(String s,float x,float y,float z,int col,boolean bold){color(col);p.setTypeface(Typeface.create("sans-serif-condensed",bold?1:0));p.setTextSize(z);p.setTextAlign(Paint.Align.CENTER);c.drawText(s,x,y,p);}void line(float x,float y,float X,float Y,float w,int col){color(col);p.setStrokeWidth(w);c.drawLine(x,y,X,Y,p);}void rect(float x,float y,float X,float Y,float r,int col){color(col);c.drawRoundRect(x,y,X,Y,r,r,p);}void ring(float x,float y,float r,float w,int col){color(col);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(w);c.drawCircle(x,y,r,p);p.setStyle(Paint.Style.FILL);}void ticks(float x,float y,float r,int n,int col,boolean nums){for(int i=0;i<n;i++){double a=i*Math.PI*2/n;float s=(float)Math.sin(a),co=(float)Math.cos(a),len=i%(n/10)==0?15:7;line(x+s*(r-len),y-co*(r-len),x+s*r,y-co*r,i%(n/10)==0?3:1.5f,col);if(nums&&i%(n/10)==0)txt(""+(i/(n/10)),x+s*(r-30),y-co*(r-30)+7,23,col,false);}}String num(double a){return Double.isNaN(a)?"----":String.format(Locale.US,"%,.0f",a);}final AltitudeDrumMotion altitudeDrums=new AltitudeDrumMotion();long drumFrameT=0;double shownAlt=Double.NaN;long frameT=0;boolean priorGps=false;void resetAnimation(){shownAlt=Double.NaN;frameT=0;altitudeDrums.reset();drumFrameT=0;}double targetAltitude(){return useGps?(gpsT>0&&SystemClock.elapsedRealtime()-gpsT>=0&&SystemClock.elapsedRealtime()-gpsT<15000?gps:Double.NaN):alt;}double a(){return shownAlt;}void animateAltitude(){double target=targetAltitude();long now=SystemClock.elapsedRealtime();if(!Double.isFinite(target)||!Double.isFinite(shownAlt)||frameT==0||priorGps!=useGps){shownAlt=target;altitudeDrums.reset();drumFrameT=0;}else{double dt=Math.min(0.1,Math.max(0,(now-frameT)/1000.0));double difference=target-shownAlt;shownAlt=Math.abs(difference)<0.05?target:shownAlt+difference*(-Math.expm1(-dt/(editQ?0.10:0.24)));}frameT=now;priorGps=useGps;if(active&&Double.isFinite(target)&&Math.abs(target-shownAlt)>=0.05)postInvalidateOnAnimation();}String q(){return String.format(Locale.US,"%.1f",qnh);}String age(){return metT==0?status:Math.max(0,(System.currentTimeMillis()-metT)/60000)+" min ago";}
+ protected void onDraw(Canvas cv){super.onDraw(cv);if(page<4)animateAltitude();c=cv;c.save();float scale=Math.min(getWidth(),getHeight())/480f;c.translate((getWidth()-480*scale)/2,(getHeight()-480*scale)/2);c.scale(scale,scale);color(Color.BLACK);c.drawColor(Color.BLACK);color(0xff10161b);p.setShader(new RadialGradient(240,220,240,new int[]{0xff18242c,0xff050709},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,232,3,0xff3b454d);if(page==0)vintage();else if(page==1)modern();else if(page==3)tape();else if(page==4)asi();else if(page==5)drawAttitude();else if(page==6)drawDistance();else if(page==7)drawRoute();else if(page==8)drawTripPlot();else if(page==9)drawHsi();else mechanical(false);for(int i=0;i<10;i++){color(i==page?orange:0xff56616c);c.drawCircle(177+i*14,page==0?462:page>=4?452:448,3,p);}c.restore();}
+ void drawAttitude(){
+  long now=SystemClock.elapsedRealtime();
+  AttitudeMath.Reading live=attitude.reading(SystemClock.elapsedRealtimeNanos());
+  double elapsed=(now-attitudeStart)/1000.0;
+  boolean starting=active&&attitudeStart>0&&elapsed<AttitudeMath.STARTUP_SECONDS;
+  boolean cage=active&&caging(now);
+  AttitudeMath.Reading reading=cage?AttitudeMath.cageMotion((now-cageStart)/1000.0,cagePrior,live):starting?AttitudeMath.spinUp(elapsed,live):attitudeDemo?AttitudeMath.demo((now-attitudeDemoStart)/1000.0):live;
+  double downTime=gyroOffAt==0?gyroActiveRundown:(now-gyroOffAt)/1000.0;
+  boolean runningDown=!attitudePowered&&downTime<gyroActiveRundown;
+  if(!attitudePowered){reading=AttitudeMath.rundown(downTime,gyroOffPose,gyroActiveRundown);starting=false;cage=false;}
+  lastAttitudeDisplay=reading;
+  boolean routeObs=attitudePowered&&!attitudeDemo&&attitudeIls&&hsiTarget();
+  boolean obs=routeObs;
+  RunwayObservation.Reading rr=obs?trackReading(now).needles():null;
+  double testSeconds=cage?(now-cageStart)/1000.0:starting?elapsed:Double.NaN;
+  attitudeDial.draw(c,reading,attitudeNight,attitudeDemo,starting,cage,attitudeIls,(now-attitudeDemoStart)/1000.0,live==null?(attitudeSensor==null?"NO SENSOR":"WAITING"):attitudeSource,obs,rr,routeObs?(runwayLinked()?observedAirport+" "+observedId:distanceMode==7?"RETURN TRACK":distanceMode==6?"FMC TRACK":"DME "+dmeTarget().label):"",testSeconds,attitudePowered,runningDown,ilsFlicker,dhTestUntil>now,attitudePowered?elapsed:downTime,attitudeDemo||(live!=null&&Double.isFinite(live.bank)),attitudeDemo?com.dme.aviation.instrument.SlipBallMath.demo((now-attitudeDemoStart)/1000.0):slipBall.reading(SystemClock.elapsedRealtimeNanos(),attitude.mount()));
+  if(active&&(starting||cage||attitudeDemo||runningDown||dhTestUntil>now))postInvalidateOnAnimation();
+ }
+ void drawRoute(){
+  long now=SystemClock.elapsedRealtime();RoutePlan.Point t=route.target();long age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
+  double nm=t==null?Double.NaN:distanceTo(t.lat,t.lon,now);
+  routeDial.draw(c,route,nm,RoutePlan.bearing(machLat,machLon,t,gpsAccuracy,age),route.totalRemaining(machLat,machLon,gpsAccuracy,age),attitudeNight);
+ }
+ void drawHsi(){
+  long now=SystemClock.elapsedRealtime(),age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
+  SharedTarget t=dmeTarget();double nm=t==null?Double.NaN:t.distance(machLat,machLon,gpsAccuracy,age),total=Double.NaN;
+  String label=t==null?(distanceMode==7&&returnNav!=null?"RETURN COMPLETE":"TAP TO SELECT DME"):t.label;
+  if(t!=null&&distanceMode==7)total=returnNav.remaining(machLat,machLon,gpsAccuracy,age);
+  else if(t!=null&&distanceMode==6)total=route.totalRemaining(machLat,machLon,gpsAccuracy,age);
+  double tr=freshDistanceFix()&&machSpeedReliable&&gs>=3?machTrack:Double.NaN;
+  hsiDial.draw(c,trackReading(now),tr,nm,total,dmeUnit,dmeDecimals,label,attitudeNight,manualHsi(),hsiEdit);
+ }
+ void drawTripPlot(){
+  long now=SystemClock.elapsedRealtime();TripLog.Trip t=refreshPlot(now);
+  TripLog.Return r=returnTripId.equals(plotTripId)?returnNav:null;
+  double nm=r==null?Double.NaN:TripLog.distance(machLat,machLon,r.target(),gpsAccuracy,gpsT<=0?Long.MAX_VALUE:now-gpsT);
+  tripDial.draw(c,t,tripRecording(),r,machLat,machLon,freshDistanceFix(),tripEta(nm,now),attitudeNight);
+ }
+ void drawDistance(){
+  long now=SystemClock.elapsedRealtime(),age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
+  SharedTarget t=dmeTarget();String label="SELECT TARGET",source="GPS HORIZONTAL",detail="NO TARGET";
+  double nm=Double.NaN;
+  if(t!=null){nm=t.distance(machLat,machLon,gpsAccuracy,age);label=t.label;source=t.source;detail=t.mode==7?"ETA "+tripEta(nm,now)+"  HH:MM":t.detail;if(label.length()>21)label=label.substring(0,21);if(detail.length()>32)detail=detail.substring(0,32);if(!Double.isFinite(nm))detail="NO FRESH GPS";}
+  else if(distanceMode==6){source="FMC ROUTE";detail="EXEC ROUTE FIRST";}
+  else if(distanceMode==7){source="TRIP RETURN";label=returnNav==null?"CHOOSE TRIP":"RETURN COMPLETE";detail=returnNav==null?"OPEN PLOTTER":"ALL RECORDED POINTS VISITED";}
+  if(DistanceMath.offScale(nm,dmeUnit,dmeDecimals))detail="DISTANCE OFF SCALE";
+  distanceDial.draw(c,nm,source,label,detail,attitudeNight,satelliteStatus(now),dmeUnit,dmeDecimals);
+ }
+ void modern(){ticks(240,240,228,60,gray,false);txt("✈  DME AVIATION",240,65,22,white,true);int bat=((BatteryManager)getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);txt("▰ "+bat+"%",142,88,16,0xff8be8a5,false);txt(SystemClock.elapsedRealtime()-gpsT<15000&&!Double.isNaN(gps)?"GPS FIX":"GPS --",338,88,15,gray,false);txt(airport,240,130,38,white,true);txt(airportName(),240,148,13,gray,false);txt(temp,105,119,23,white,false);txt(cloud,102,141,13,gray,false);txt("METAR",375,119,18,metT>0&&System.currentTimeMillis()-metT<3600000?0xff58df81:orange,true);txt(age(),375,141,12,gray,false);ring(240,267,121,6,blue);for(int i=0;i<50;i++){double b=i*Math.PI/25;line(240+(float)Math.sin(b)*109,267-(float)Math.cos(b)*109,240+(float)Math.sin(b)*116,267-(float)Math.cos(b)*116,1.5f,gray);}txt("A L T I T U D E",240,212,16,gray,false);txt(num(a()),240,278,65,white,true);txt("FEET",240,302,16,gray,false);txt("GS "+speedText(),240,325,17,white,true);rect(14,222,118,315,25,editQ?0xffa91920:0xff101d27);txt(editQ?"QNH EDIT":"QNH "+mode(),66,246,13,editQ?white:gray,false);txt(q(),66,274,24,white,true);txt(editQ?"TAP TO EXIT":"hPa",66,294,12,editQ?white:gray,false);rect(362,222,466,315,25,0xff101d27);txt("V/S",414,246,16,gray,false);txt(num(vsi),414,274,24,white,true);txt("FT/MIN",414,294,12,gray,false);rect(163,337,317,367,15,0xff263744);rect(useGps?164:240,338,useGps?240:316,366,14,0xff167bab);txt("GPS",201,358,17,white,true);txt("BARO",278,358,17,white,true);txt("WIND",145,392,13,gray,false);txt(wind,145,412,15,white,false);txt("RWY",240,392,13,gray,false);txt(runway(),240,412,14,white,false);txt("VIS",335,392,13,gray,false);txt(vis,335,412,15,white,false);}
+ void well(float l,float t,float r,float b,float radius){rect(l,t,r,b,radius,0xff39362e);rect(l+1,t+1,r-1,b-1,radius,0xff050505);color(Color.BLACK);p.setShader(new LinearGradient(0,t,0,b,new int[]{0xff050505,0xff27251f,0xff171612,0xff030303},null,Shader.TileMode.CLAMP));c.drawRoundRect(l+2,t+2,r-2,b-2,radius,radius,p);p.setShader(null);}
+ void altitudeDrumFace(double value){
+  long now=SystemClock.elapsedRealtime();double dt=drumFrameT==0?1:(now-drumFrameT)/1000.0;drumFrameT=now;
+  boolean supported=AltitudeDrumMotion.supported(value);
+  boolean animating=altitudeDrums.update(value,dt);
+  for(int i=0;i<5;i++){
+   float l=153+i*35,t=105,r=l+34,b=140;
+   if(i==1){l=189;t=94;r=225;b=150;}
+   if(i==2)l=225;
+   well(l,t,r,b,2);
+   c.save();c.clipRect(l+1,t+2,r-1,b-2);
+   float center=(l+r)/2,baseline=(t+b)/2+11,pitch=35;
+   if(!supported){txt("-",center,baseline,31,cream,false);}
+   else if(i==0&&value<0){txt("-",center,baseline,31,cream,false);}
+   else{
+    double pos=altitudeDrums.position(i);long n=(long)Math.floor(pos);float shift=(float)(pos-n)*pitch;
+    for(int k=-1;k<=2;k++){
+     long digit=n+k;float y=baseline+k*pitch-shift;
+     if(i==0&&digit==0&&value>=0){
+      c.save();c.clipRect(l+2,y-25,r-2,y+7);
+      for(int j=-4;j<7;j++)line(l+j*9,y+7,l+j*9+32,y-25,5,cream);
+      c.restore();
+     }else txt(""+AirspeedMath.digit(digit),center,y,31,cream,false);
+    }
+   }
+   c.restore();
+  }
+  if(active&&animating)postInvalidateOnAnimation();
+ }
+
+ void vintage(){color(Color.BLACK);c.drawCircle(240,240,240,p);color(0xff111110);p.setShader(new RadialGradient(180,110,420,new int[]{0xff252422,0xff111110,0xff050505},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,236,3,0xff373634);ring(240,240,232,1,0xff191918);
+ float cy=169,r=147;for(int i=0;i<50;i++){double angle=i*Math.PI/25;float sn=(float)Math.sin(angle),co=(float)Math.cos(angle);float len=i%5==0?20:11;line(240+sn*(r-len),cy-co*(r-len),240+sn*r,cy-co*r,i%5==0?5:2.5f,cream);if(i%5==0){float rr=r-37;txt(""+(i/5),240+sn*rr,cy-co*rr+11,31,cream,false);}}
+ txt("100       FEET",240,64,13,0xff9b9b95,true);
+ // Pointer rotates once per 1000 feet; counter remains above the pivot.
+ if(!Double.isNaN(a())){c.save();c.rotate((float)(a()*360/1000),240,cy);color(0xff000000);Path shadow=new Path();shadow.moveTo(234,cy+7);shadow.lineTo(234,cy-r+33);shadow.lineTo(228,cy-r+33);shadow.lineTo(242,cy-r+8);shadow.lineTo(254,cy-r+33);shadow.lineTo(246,cy-r+33);shadow.lineTo(246,cy+7);shadow.close();c.drawPath(shadow,p);color(cream);Path needle=new Path();needle.moveTo(236,cy+5);needle.lineTo(236,cy-r+31);needle.lineTo(230,cy-r+31);needle.lineTo(240,cy-r+10);needle.lineTo(250,cy-r+31);needle.lineTo(244,cy-r+31);needle.lineTo(244,cy+5);needle.close();c.drawPath(needle,p);c.restore();}
+ color(0xff080808);c.drawCircle(240,cy,13,p);ring(240,cy,12,1,0xff42413c);txt(useGps?"GPS ALT":"ALT",240,225,25,cream,true);
+ rect(149,101,331,143,2,cream);rect(191,89,232,155,2,cream);rect(152,104,328,140,1,0xff090908);rect(194,92,229,152,1,0xff090908);altitudeDrumFace(a());
+ txt("MB",80,242,17,0xff93938c,true);txt("IN HG",400,242,17,0xff93938c,true);well(31,249,129,286,4);well(351,249,449,286,4);if(editQ){rect(31,249,129,286,4,0xffa91920);rect(351,249,449,286,4,0xffa91920);}txt(q(),80,276,24,cream,false);txt(String.format(Locale.US,"%.2f",qnh*.029529983),400,276,27,cream,false);
+ txt(editQ?"QNH EDIT · LOCKED":mode()+" · "+airport,240,278,15,editQ?0xffff6868:cream,true);txt(age(),240,299,12,0xffaaa696,false);knob(65,344);line(39,320,441,320,2.5f,cream);well(103,333,377,388,6);c.save();c.clipRect(106,335,374,386);if(!Double.isNaN(gs)&&SystemClock.elapsedRealtime()-gpsT<15000){int center=(int)(Math.floor(speed()/20)*20);for(int n=Math.max(0,center-60);n<=center+60;n+=5){float x=240+(float)(n-speed())*4;line(x,370,x,n%20==0?385:378,n%20==0?3:1.5f,cream);if(n%20==0)txt(""+n,x,365,25,cream,false);}}else txt("NO GPS SPEED",240,366,19,0xff9a9580,false);c.restore();color(cream);Path tri=new Path();tri.moveTo(240,390);tri.lineTo(232,410);tri.lineTo(248,410);tri.close();c.drawPath(tri,p);txt("GS  "+speedText(),240,409,19,cream,true);txt("DME AVIATION",240,439,15,cream,true);line(139,433,166,433,2,orange);line(314,433,341,433,2,orange);
+ }
+ void mechanical(boolean vintage){int col=vintage?cream:white;float cy=vintage?205:240,r=vintage?157:177;txt("DME AVIATION",240,45,18,col,true);ring(240,cy,r+4,3,vintage?0xff615c43:blue);ticks(240,cy,r,50,col,true);txt("100 FEET",240,cy-r+52,13,col,false);if(!Double.isNaN(a())){c.save();c.rotate((float)(a()*360/1000),240,cy);color(col);Path path=new Path();path.moveTo(240,cy-r+7);path.lineTo(232,cy-r+27);path.lineTo(236,cy-r+27);path.lineTo(236,cy+12);path.lineTo(244,cy+12);path.lineTo(244,cy-r+27);path.lineTo(248,cy-r+27);path.close();c.drawPath(path,p);c.restore();}rect(156,cy-64,324,cy-20,4,col);rect(158,cy-62,322,cy-22,3,Color.BLACK);txt(num(a()),240,cy-30,36,col,true);txt(useGps?"GPS ALT":"ALT",240,cy+52,18,col,true);txt("MB",80,cy+81,14,gray,false);txt(q(),80,cy+106,24,col,true);txt("IN HG",400,cy+81,14,gray,false);txt(String.format(Locale.US,"%.2f",qnh*.029529983),400,cy+106,24,col,true);if(vintage){line(63,373,417,373,2,col);c.save();c.clipRect(100,378,380,420);if(!Double.isNaN(gs)&&SystemClock.elapsedRealtime()-gpsT<15000){int center=(int)(Math.floor(speed()/20)*20);for(int n=Math.max(0,center-60);n<=center+60;n+=10){float x=240+(float)(n-speed())*3;line(x,405,x,n%20==0?417:411,2,col);if(n%20==0)txt(""+n,x,399,18,col,false);}}else txt("NO GPS SPEED",240,400,15,col,false);c.restore();txt("▲ GPS GS · "+speedText(),240,433,15,col,true);}else {rect(155,358,325,386,8,editQ?0xffa91920:0xff24282b);txt(editQ?"QNH EDIT · LOCKED":mode()+" · "+airport,240,379,15,col,true);txt(age(),240,397,12,gray,false);txt("737 CLASSIC · BARO",240,418,15,col,false);}}
+ void tape(){txt("DME · 737 NG",240,54,21,white,true);txt("ALTITUDE",240,83,18,gray,false);rect(150,95,315,388,4,0xff42494e);double a=a();if(!Double.isNaN(a)){c.save();c.clipRect(150,98,315,385);int base=(int)Math.floor(a/100)*100;for(int n=base-1000;n<=base+1000;n+=100){float y=240+(float)(a-n)*.32f;line(153,y,170,y,2,white);if(n%200==0)txt(""+n,230,y+7,20,white,false);}c.restore();}rect(132,218,328,262,3,white);rect(134,220,326,260,2,Color.BLACK);txt(num(a),230,251,33,white,true);txt("V/S",373,145,17,gray,false);txt(num(vsi),373,171,22,0xff62df83,true);txt("FT/MIN",373,190,11,gray,false);rect(163,394,317,443,8,editQ?0xffa91920:0xff202428);txt(editQ?"QNH EDIT · LOCKED":"BARO "+mode(),240,414,15,editQ?white:gray,false);txt(q()+" hPa",240,436,19,0xff62df83,true);}
+ void knob(float x,float y){color(editQ?0xffa91920:0xff141413);c.drawCircle(x,y,23,p);ring(x,y,22,2,0xff77736a);for(int i=0;i<16;i++){double t=i*Math.PI/8;line(x+(float)Math.sin(t)*18,y+(float)Math.cos(t)*18,x+(float)Math.sin(t)*22,y+(float)Math.cos(t)*22,2,0xff55534c);}txt(editQ?"QNH":"BARO",x,y+4,10,cream,true);}
+ double angle(float x,float y){return Math.atan2(x-240,-(y-(page==0?169:240)));}
+ boolean dial(float x,float y){double r=Math.hypot(x-240,y-(page==0?169:240));return r>=55&&r<=230;}
+ boolean knobHit(float x,float y){return page==0&&Math.hypot(x-65,y-344)<30;}
+ boolean speedHit(float x,float y){return (page==0&&x>=103&&x<=377&&y>=325&&y<=421)||(page==1&&x>=150&&x<=330&&y>=305&&y<=334);}
+ boolean qHit(float x,float y){return knobHit(x,y)||(page==0&&y>=230&&y<=310)||(page==1&&x<125&&y>200&&y<320)||(page==2&&y>310)||(page==3&&y>390);}
+ void toggleEdit(){cancelNearest();if(editQ){editQ=false;save();invalidate();}else{editQ=true;auto=false;std=false;save();invalidate();}}
+ public boolean onTouchEvent(MotionEvent e){
+ float s=Math.min(getWidth(),getHeight())/480f;if(s<=0)return false;
+ float x=(e.getX()-(getWidth()-480*s)/2)/s,y=(e.getY()-(getHeight()-480*s)/2)/s;int action=e.getActionMasked();
+ if(action==MotionEvent.ACTION_DOWN&&page==9&&(HsiDial.knobHit(x,y)||hsiEdit)){
+  hsiGesture=true;hsiControlDown=HsiDial.knobHit(x,y);hsiTurning=hsiEdit&&!hsiControlDown;downX=x;downY=y;downTime=SystemClock.elapsedRealtime();maxMove=0;
+  hsiTurn.begin(x,y,HsiDial.CX,HsiDial.CY);return true;
+ }
+ if(action==MotionEvent.ACTION_MOVE&&hsiGesture){
+  maxMove=Math.max(maxMove,(float)Math.hypot(x-downX,y-downY));
+  if(hsiTurning&&hsiEdit&&hsiTarget()){
+   double d=hsiTurn.move(x,y,HsiDial.CX,HsiDial.CY);
+   if(d!=0)setHsiCourse(hsiCourse+d);
+  }
+  return true;
+ }
+ if(action==MotionEvent.ACTION_UP&&hsiGesture){
+  boolean control=hsiControlDown&&HsiDial.knobHit(x,y)&&maxMove<=8;hsiGesture=false;hsiTurning=false;hsiTurn.reset();
+  if(control){if(SystemClock.elapsedRealtime()-downTime>=600&&!hsiEdit)chooseCourse();else toggleHsiEdit();}
+  else if(hsiEdit){saveHsi();save();face.invalidate();}
+  return true;
+ }
+ if(action==MotionEvent.ACTION_CANCEL&&hsiGesture){hsiGesture=false;hsiTurning=false;hsiTurn.reset();saveHsi();return true;}
+ if(action==MotionEvent.ACTION_DOWN){downX=x;downY=y;downTime=SystemClock.elapsedRealtime();maxMove=0;moved=false;knobGesture=editQ&&knobHit(x,y);turning=editQ&&(knobGesture||dial(x,y));rotation=0;baseQ=qnh;angle0=knobGesture?Math.atan2(x-65,-(y-344)):angle(x,y);return true;}
+ if(action==MotionEvent.ACTION_MOVE){maxMove=Math.max(maxMove,(float)Math.hypot(x-downX,y-downY));moved=maxMove>8;
+ if(editQ&&turning){double radius=knobGesture?Math.hypot(x-65,y-344):Math.hypot(x-240,y-(page==0?169:240));if(radius<(knobGesture?7:45)){turning=false;return true;}double a=knobGesture?Math.atan2(x-65,-(y-344)):angle(x,y);double delta=Math.atan2(Math.sin(a-angle0),Math.cos(a-angle0));angle0=a;rotation+=delta;if(moved){double next=Math.max(850,Math.min(1100,Math.round((baseQ+Math.toDegrees(rotation)/36.0)*10)/10.0));if(next!=qnh)manual(next);}}return true;}
+ if(action==MotionEvent.ACTION_CANCEL){turning=false;return true;}
+ if(action==MotionEvent.ACTION_UP){turning=false;float dx=x-downX,dy=y-downY;boolean tap=maxMove<=8&&Math.hypot(dx,dy)<=12;
+ if(page==9){if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}if(tap)trackOptions();return true;}
+ if(page==8){
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
+  if(tap){int hit=TripPlotDial.hit(x,y);if(hit==0){if(tripRecording())stopTrip();else startTrip();}else if(hit==1)chooseTrip();else if(hit==2)beginReturn();else tripDetails();}return true;
+ }
+ if(page==7){
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
+  if(tap){int hit=RouteDial.hit(x,y);if(hit==0)routeOptions();else if(hit==1)routeLegs();else if(hit==2)executeRoute();else if(hit==3)nextRouteLeg();else if(hit==4)routeArrival();else routeOptions();}return true;
+ }
+ if(page==6){
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
+  if(tap){if(DistanceDial.precisionHit(downX,downY)&&DistanceDial.precisionHit(x,y))toggleDmeDecimals();else if(DistanceDial.unitHit(downX,downY)&&DistanceDial.unitHit(x,y)){if(SystemClock.elapsedRealtime()-downTime>=600)chooseDmeUnit();else setDmeUnit((dmeUnit+1)%3);}else distanceOptions();}return true;
+ }
+ if(page==5){
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
+  if(maxMove<=22&&Math.hypot(dx,dy)<=22&&AttitudeDial.powerHit(downX,downY)&&AttitudeDial.powerHit(x,y)){toggleGyroPower();return true;}
+  if(maxMove<=22&&Math.hypot(dx,dy)<=22&&AttitudeDial.cageHit(downX,downY)&&AttitudeDial.cageHit(x,y)){calibrateAttitude();return true;}
+  if(tap){if(SystemClock.elapsedRealtime()-downTime>=600)calibrateAttitude();else attitudeOptions();}return true;
+ }
+ if(page==4){
+  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
+  if(tap){if(SystemClock.elapsedRealtime()-downTime>=600)asiOptions();else if(x>=140&&x<=315&&y>=275&&y<=385)cycleSpeed();else asiOptions();}return true;
+ }
+ if(tap&&qHit(downX,downY)&&qHit(x,y)){if(SystemClock.elapsedRealtime()-downTime>=600){editQ=false;invalidate();nearestQnh();}else toggleEdit();return true;}
+ if(editQ){return true;}
+ if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
+ if(!tap)return true;
+ if(speedHit(downX,downY)&&speedHit(x,y)){if(SystemClock.elapsedRealtime()-downTime>=600)chooseSpeed();else cycleSpeed();return true;}
+ if(page==1&&y<155){if(x>310)new AlertDialog.Builder(Main.this).setTitle("METAR "+airport).setMessage(raw).setPositiveButton("Refresh",(d,w)->fetch()).setNegativeButton("Close",null).show();else airports();}else if(page==1&&y>330&&y<375){useGps=x<240;save();invalidate();}else if(y<90)airports();else{useGps=!useGps;save();invalidate();}return true;}return true;
+ }
+ }
+}

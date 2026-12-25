@@ -1,19 +1,40 @@
-name: Build watch APK
-on: [push, workflow_dispatch]
+name: DME Aviation V5.23 cloud test
+on:
+  push:
+    branches: [v5.23-cloud-test]
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
-      - run: gradle :app:assembleDebug
+          gradle-version: '8.14.4'
+      - name: Install Android SDK
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Prepare side-by-side test packages and reference databases
+        run: python3 ci/prepare_cloud_build.py
+      - name: Compile phone and watch
+        run: gradle --no-daemon :phone:assembleDebug :watch:assembleDebug
+      - name: Verify and collect signed APKs
+        run: |
+          mkdir -p output
+          cp phone/build/outputs/apk/debug/phone-debug.apk output/DME-Aviation-V5.23-CloudTest-Phone.apk
+          cp watch/build/outputs/apk/debug/watch-debug.apk output/DME-Aviation-V5.23-CloudTest-Watch.apk
+          for apk in output/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: DME-Aviation-V4-preview
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: DME-Aviation-V5.23-CloudTest-APKs
+          path: output/*.apk
+          if-no-files-found: error
