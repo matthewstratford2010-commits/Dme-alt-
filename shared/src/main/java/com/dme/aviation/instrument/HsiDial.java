@@ -34,6 +34,7 @@ public final class HsiDial {
   for(int i=0;i<s.length();i++){char ch=s.charAt(i);if(ch=='.'){dot(left+2*scale,y+13*scale,1.6f*scale,lit);left+=6*scale;}else{digit(ch,left,y-14.5f*scale,scale,lit);left+=21*scale;}}
   text(title+" "+DistanceMath.unitLabel(unit),x+(x<CX?-15:15),y+39,12,ink);
  }
+ public static boolean headingHit(float x,float y){return x>=210&&x<=270&&y>=48&&y<=102;}
  public static boolean knobHit(float x,float y){return Math.hypot(x-CRS_X,y-CRS_Y)<=31||(x>=240&&x<=345&&y>=394&&y<=415);}
  private void knob(boolean manual,boolean edit,double course,int ink,int amber){
   dot(CRS_X,CRS_Y,24,edit?0xffdb442b:0xff1c2429);dot(CRS_X,CRS_Y,21,edit?0xffe6ad58:0xff536168);dot(CRS_X,CRS_Y,19,edit?0xff783229:0xff15191b);
@@ -48,6 +49,11 @@ public final class HsiDial {
   draw(cv,r,track,nm,total,unit,decimals,label,night,manual,false);
  }
  public void draw(Canvas cv,TrackObservation.Result r,double track,double nm,double total,int unit,int decimals,String label,boolean night,boolean manual,boolean edit){
+  draw(cv,r,track,nm,total,unit,decimals,label,night,manual,edit,false,0,false,Double.NaN);
+ }
+ public void draw(Canvas cv,TrackObservation.Result r,double track,double nm,double total,int unit,int decimals,String label,boolean night,boolean manual,boolean edit,boolean magnetic,double variation,boolean pointer,double bearingTrue){
+  double displayCourse=HeadingMath.magnetic(r.course,variation);
+  double bearing=HeadingMath.magnetic(bearingTrue,variation);
   c=cv;int ink=night?0xffb9b19a:0xffe6e5db,amber=night?0xffbba44b:0xffe5b54f,lit=night?0xffbc943d:0xffffcf68;
   // Chamfered cast-metal panel; the working dial remains within the watch's circular face.
   poly(0xff171c20,20,110,110,20,370,20,460,110,460,356,370,446,110,446,20,356);
@@ -57,8 +63,8 @@ public final class HsiDial {
   poly(0xff0a0c0d,53,141,85,116,395,116,427,141,427,334,357,395,123,395,53,334);
   screw(118,42);screw(362,42);screw(67,335);screw(413,335);
   window(nm,unit,decimals,146,78,"NEXT",ink,lit);window(total,unit,decimals,334,78,"TOTAL",ink,lit);
-  box(219,61,261,116,2,0xff1a2224);text("TRUE",240,73,11,ink);
-  line(CX,81,CX,CY-150,3.2f,ink);
+  box(210,53,270,105,4,0xff172025);text(magnetic?"MAG":"TRUE",240,69,13,ink);text(pointer?"BRG "+(Double.isFinite(bearing)?String.format(Locale.US,"%03d",(int)Math.round(bearing)%360):"---"):"BRG OFF",240,83,10,0xffffdc57);
+  line(CX,87,CX,CY-150,3.2f,ink);
   // Raised bezel and rotating card, with classic numeric graduations.
   dot(CX,CY,149,0xff080909);ring(CX,CY,147,2,0xff667173);dot(CX,CY,143,0xff303534);ring(CX,CY,141,1.5f,0xff0b0c0d);dot(CX,CY,137,night?0xff222725:0xff303332);
   dot(CX,CY,97,0xff262928);ring(CX,CY,97,1.4f,0xff141615);
@@ -72,8 +78,8 @@ public final class HsiDial {
   line(CX,CY-150,CX,CY-131,2,ink);
   poly(ink,CX-151,CY,CX-143,CY-6,CX-143,CY+6);poly(ink,CX+151,CY,CX+143,CY-6,CX+143,CY+6);
   poly(ink,CX,CY+151,CX-6,CY+143,CX+6,CY+143);
-  if(Double.isFinite(r.course)){
-   c.save();c.rotate((float)CourseTurn.needleAngle(r.course,track),CX,CY);
+  if(Double.isFinite(displayCourse)){
+   c.save();c.rotate((float)CourseTurn.needleAngle(displayCourse,track),CX,CY);
    // Three independent course-needle sections; the central bar translates laterally.
    poly(amber,CX,CY-124,CX-10,CY-104,CX-3,CY-104,CX-3,CY-83,CX+3,CY-83,CX+3,CY-104,CX+10,CY-104);
    line(CX,CY+83,CX,CY+125,4.2f,amber);
@@ -82,24 +88,33 @@ public final class HsiDial {
    c.restore();
   }
   // Rotating mechanical TO/FROM triangle inside the selected-course assembly.
-  if(Double.isFinite(r.course)&&!r.toFrom.isEmpty()){
-   c.save();c.rotate((float)CourseTurn.needleAngle(r.course,track),CX,CY);
+  if(Double.isFinite(displayCourse)&&!r.toFrom.isEmpty()){
+   c.save();c.rotate((float)CourseTurn.needleAngle(displayCourse,track),CX,CY);
    if(r.toFrom.equals("TO"))poly(amber,CX,CY-58,CX-9,CY-45,CX+9,CY-45);
    else poly(amber,CX,CY+58,CX-9,CY+45,CX+9,CY+45);
    c.restore();
   }
   if(!r.toFrom.isEmpty()){box(57,207,82,233,2,0xff121615);text(r.toFrom,69.5f,225,10,amber);}
+  // Independent live GPS bearing: thin yellow split shaft and open arrowhead
+  // outside the course assembly, so it remains distinct from the CDI.
+  if(pointer&&Double.isFinite(bearing)){
+   c.save();c.rotate((float)CourseTurn.needleAngle(bearing,track),CX,CY);
+   int brg=night?0xffc7ba46:0xffffe348;
+   line(CX,CY-135,CX,CY-91,4.0f,0xff101311);line(CX,CY-135,CX,CY-91,2.1f,brg);
+   line(CX,CY-135,CX-8,CY-119,2.1f,brg);line(CX,CY-135,CX+8,CY-119,2.1f,brg);
+   line(CX,CY+92,CX,CY+135,2.1f,brg);line(CX-5,CY+132,CX+5,CY+132,2.1f,brg);c.restore();
+  }
   // White etched aircraft silhouette fixed to the instrument.
   outline(2,ink,CX,CY-39,CX-4,CY-30,CX-5,CY-9,CX-33,CY+13,CX-33,CY+18,CX-5,CY+8,CX-4,CY+24,CX-15,CY+32,CX-15,CY+36,CX,CY+30,CX+15,CY+36,CX+15,CY+32,CX+4,CY+24,CX+5,CY+8,CX+33,CY+18,CX+33,CY+13,CX+5,CY-9,CX+4,CY-30);
-  if(!valid)flag("TRK",CX,CY-60,47);if(!Double.isFinite(r.lateral))flag("LAT",CX-66,CY-54,39);
+  if(!valid)flag(magnetic?"HDG":"TRK",CX,CY-60,47);if(!Double.isFinite(r.lateral)||!Double.isFinite(variation))flag("LAT",CX-66,CY-54,39);
   // Recessed right-side vertical pointer and invalid red shutter.
   box(396,188,425,318,2,0xff465357);box(399,191,422,315,1,0xff080b0c);
   for(int i=-2;i<=2;i++)dot(410,CY+i*25,2.7f,ink);
   if(Double.isFinite(r.vertical)){float y=CY-(float)r.vertical*50;poly(amber,397,y,419,y-6,419,y+6);}
   else{bevel(402,211,419,296,1,0xffcb5143,0xff8b2821);c.save();c.rotate(-90,410,253);text("VERT",410,257,12,0xff231b18);c.restore();}
-  knob(manual,edit,r.course,ink,amber);if(edit)ring(CX,CY,149,2.4f,0xffdc653c);
-  String crs=Double.isFinite(r.course)?String.format(Locale.US,"CRS %03d° T",(int)Math.round(r.course)%360):"CRS ---";
-  String trk=valid?String.format(Locale.US,"TRK %03d°",(int)Math.round(track)%360):"N UP / TRK ---";
+  knob(manual,edit,displayCourse,ink,amber);if(edit)ring(CX,CY,149,2.4f,0xffdc653c);
+  String crs=Double.isFinite(displayCourse)?String.format(Locale.US,"CRS %03d° %s",(int)Math.round(displayCourse)%360,magnetic?"M":"T"):"CRS ---";
+  String trk=valid?String.format(Locale.US,"%s %03d°",magnetic?"HDG":"TRK",(int)Math.round(track)%360):magnetic?"N UP / HDG ---":"N UP / TRK ---";
   text(edit?"UNLOCKED  "+crs:trk+"   "+crs,240,407,12,edit?0xffffa76a:amber);text(label.length()>24?label.substring(0,24):label,240,420,13,ink);
   text(r.status+" / NOT ILS",240,433,10,ink);
  }
