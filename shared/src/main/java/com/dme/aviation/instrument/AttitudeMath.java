@@ -96,27 +96,43 @@ public final class AttitudeMath {
         double end=secondary?30:29;
         return 1-ease((seconds-begin)/(end-begin));
     }
+    /** Frequency in Hz of the visible simulation, NOT the physical gyro rotor RPM. */
+    public static double wobbleHz(double seconds,double duration,boolean cage){
+        if(!Double.isFinite(seconds)||!Double.isFinite(duration)||duration<=0)return 0;
+        double u=Math.max(0,Math.min(1,seconds/duration));
+        double low=cage?.65:.16,high=cage?8.5:9.0;
+        return low+(high-low)*u*u;
+    }
+    /** Integrated frequency: continuous phase, without resetting on animation frames. */
+    private static double wobblePhase(double seconds,double duration,boolean cage){
+        double t=Math.max(0,Math.min(duration,seconds)),u=t/duration;
+        double low=wobbleHz(0,duration,cage),high=wobbleHz(duration,duration,cage);
+        return 2*Math.PI*duration*(low*u+(high-low)*u*u*u/3);
+    }
     /** Decorative spin-up only. The caller must display warning flags throughout. */
     public static Reading spinUp(double seconds,Reading live){
         double t=Math.max(0,Math.min(STARTUP_SECONDS,seconds));
-        double u=t/STARTUP_SECONDS;
-        double settle=u*u*(3-2*u),w=(1-u)*(1-u);
-        double phase=4.5*u; // stretch the original damped motion across 30 seconds
-        double p=live==null?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
-        return new Reading(p*settle+w*(25*Math.cos(8*phase)+9*Math.sin(16*phase)),
-                           b*settle+w*(48*Math.sin(8*phase+1)+12*Math.cos(15*phase)));
+        double u=t/STARTUP_SECONDS,settle=ease(u);
+        // Wide slow rocking, then an increasingly rapid smaller vibration,
+        // with a smooth final approach to zero amplitude at operating speed.
+        double w=(.82+.18*ease(u/.28))*(1-ease((u-.20)/.80));
+        double phase=wobblePhase(t,STARTUP_SECONDS,false);
+        double p=live==null||!Double.isFinite(live.pitch)?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
+        return new Reading(Math.max(-90,Math.min(90,p*settle+w*(25*Math.cos(phase)+5*Math.sin(phase*1.17)))),
+                           wrap(b*settle+w*(44*Math.sin(phase+.85)+5*Math.cos(phase*1.13))));
     }
-    public static final double CAGE_SECONDS=1.8;
+    public static final double CAGE_SECONDS=3.0;
     private static double wrap(double a){return Math.IEEEremainder(a,360);}
     /** Decorative reset motion. Never reporting live attitude while caging. */
     public static Reading cageMotion(double seconds,Reading prior,Reading live){
         double t=Math.max(0,Math.min(CAGE_SECONDS,seconds)),u=t/CAGE_SECONDS;
-        double settle=u*u*(3-2*u),w=(1-u)*(1-u);
-        double p=live==null?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
+        double settle=ease(u),w=ease(u/.09)*(1-ease((u-.25)/.75));
+        double phase=wobblePhase(t,CAGE_SECONDS,true);
+        double p=live==null||!Double.isFinite(live.pitch)?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
         double pp=prior==null||!Double.isFinite(prior.pitch)?p:prior.pitch;
         double pb=prior==null||!Double.isFinite(prior.bank)?b:prior.bank;
-        double pitch=Math.max(-90,Math.min(90,pp+(p-pp)*settle+10*Math.sin(16*t)*w));
-        double bank=wrap(pb+wrap(b-pb)*settle+18*Math.sin(13*t)*w);
+        double pitch=Math.max(-90,Math.min(90,pp+(p-pp)*settle+10*Math.sin(phase*1.09)*w));
+        double bank=wrap(pb+wrap(b-pb)*settle+18*Math.sin(phase)*w);
         return new Reading(pitch,bank);
     }
     /** Simulated needle movement test: centre, full deflection both ways, centre. */

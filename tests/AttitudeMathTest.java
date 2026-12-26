@@ -79,6 +79,26 @@ public class AttitudeMathTest {
   near(AttitudeMath.demoNeedle(5.95,false,false).deflection,AttitudeMath.demoLoc(5.95));
   for(int j=0;j<6000;j++)for(boolean v:new boolean[]{false,true})check(Math.abs(AttitudeMath.demoNeedle(j*.025,v,true).deflection)<=1.000001);
   check(!AttitudeMath.demoDh(0));check(!AttitudeMath.demoDh(7.99));check(AttitudeMath.demoDh(8));check(AttitudeMath.demoDh(15.99));check(!AttitudeMath.demoDh(16));check(!AttitudeMath.demoDh(24));check(AttitudeMath.demoDh(32));check(!AttitudeMath.demoDh(Double.NaN));
+  // Verify a continuous speed ramp for both spin-up and CAGE.
+  for(boolean cage:new boolean[]{false,true}){
+   double duration=cage?AttitudeMath.CAGE_SECONDS:AttitudeMath.STARTUP_SECONDS;
+   double last=AttitudeMath.wobbleHz(0,duration,cage);
+   for(int i=1;i<=100;i++){
+    double hz=AttitudeMath.wobbleHz(duration*i/100,duration,cage);
+    check(hz>last);last=hz;
+   }
+   check(last>=8);
+   check(AttitudeMath.wobbleHz(duration*.8,duration,cage)>3*AttitudeMath.wobbleHz(duration*.1,duration,cage));
+  }
+  AttitudeMath.Reading almostSettled=AttitudeMath.spinUp(29.95,level);
+  check(Math.abs(almostSettled.pitch)<.1&&Math.abs(almostSettled.bank)<.1);
+  almostSettled=AttitudeMath.cageMotion(2.995,level,level);
+  check(Math.abs(almostSettled.pitch)<.1&&Math.abs(almostSettled.bank)<.1);
+  for(int i=0;i<3000;i++){
+   AttitudeMath.Reading q=AttitudeMath.spinUp(i*.01,target);
+   check(Double.isFinite(q.pitch)&&Math.abs(q.pitch)<=90&&Double.isFinite(q.bank)&&Math.abs(q.bank)<=180);
+  }
+  near(AttitudeMath.CAGE_SECONDS,3);
   near(AttitudeMath.STARTUP_SECONDS,30);
   near(AttitudeMath.STARTUP_NEEDLE_TEST_SECONDS,6);
   near(AttitudeMath.flagDeployment(0,false,false,true,false),0);

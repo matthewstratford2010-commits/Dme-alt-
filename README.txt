@@ -321,3 +321,12 @@ V5.24 ADI mechanical cross pointers:
   flags/flicker in demo, CAGE/start-up sweep, 30 second spin-up and power-down.
 - Cloud-test package remains separate from the original application. A new
   ephemeral signature may require uninstalling only the previous cloud test.
+
+V5.25 accelerating simulated gyro wobble:
+- Smooth frequency ramp during the existing 30-second spin-up, from
+  0.16 to 9 visible oscillations per second, with decreasing swing near
+  operating speed. CAGE is extended to 3 seconds (0.65 to 8.5 Hz) to
+  visibly demonstrate the acceleration. Both settle exactly to target.
+- Visual simulation only; not a measurement of rotor speed or actual
+  aircraft gyro dynamics. Existing flags, needle tests and live sensor
+  calibration logic are preserved.
