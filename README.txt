@@ -331,4 +331,4 @@ V5.25 accelerating simulated gyro wobble:
   aircraft gyro dynamics. Existing flags, needle tests and live sensor
   calibration logic are preserved.
 
-V5.28 HSI: tap TRUE/MAG to select GPS true track or device magnetic heading. Magnetic mode uses north-referenced rotation sensor, not aircraft heading. Variation from Android geomagnetic model at fresh GPS fix converts true bearing/course. Independent thin yellow GPS bearing pointer follows shared target, optional in HSI menu. Red HDG/LAT flags when unavailable; no invented bearings.
+V5.29 HSI: tap TRUE/MAG to select GPS true track or device magnetic heading. Magnetic mode uses north-referenced rotation sensor, not aircraft heading. Variation from Android geomagnetic model at fresh GPS fix converts true bearing/course. Independent thin yellow GPS bearing pointer follows shared target, optional in HSI menu. Red HDG/LAT flags when unavailable; no invented bearings.

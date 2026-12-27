@@ -12,7 +12,7 @@ for module, base, label, entry in [
     gradle.write_text(s.replace(expected,f"applicationId '{base}.cloudtest'"))
     manifest=module_path/'src/main/AndroidManifest.xml'
     s=manifest.read_text()
-    manifest.write_text(s.replace('android:name=".Main"',f'android:name="{entry}"').replace(f'android:label="{label}"','android:label="DME V5.28 Cloud Test"'))
+    manifest.write_text(s.replace('android:name=".Main"',f'android:name="{entry}"').replace(f'android:label="{label}"','android:label="DME V5.29 Cloud Test"'))
     (module_path/'src/main/assets').mkdir(exist_ok=True)
 def fetch(name):
     with urllib.request.urlopen(f'https://ourairports.com/data/{name}.csv',timeout=90) as r:
