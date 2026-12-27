@@ -1,7 +1,7 @@
 package com.dme.aviation.instrument;
 public final class RadarMath {
  private RadarMath(){}
- public static final int GRID=9, WX_SIZE=144;
+ public static final int GRID=160, WX_SIZE=144;
  public static final int[] RANGES={10,20,40,80,160,320};
  public static final int UNKNOWN=0xff4c5158;
  public static double[] point(double lat,double lon,double east,double north){
@@ -12,6 +12,16 @@ public final class RadarMath {
  }
  public static double tileX(double lon,int z){return (lon+180)/360*(1<<z);}
  public static double tileY(double lat,int z){double s=Math.sin(Math.toRadians(Math.max(-85.0511,Math.min(85.0511,lat))));return (.5-Math.log((1+s)/(1-s))/(4*Math.PI))*(1<<z);}
+ public static int terrainZoom(double lat,int range){
+  double local=21600*Math.cos(Math.toRadians(Math.min(80,Math.abs(lat))))/range;
+  return Math.max(3,Math.min(11,(int)Math.floor(Math.log(Math.max(1,local))/Math.log(2))));
+ }
+ public static double terrarium(int argb){return (argb>>>24)==255?((argb>>16)&255)*256+((argb>>8)&255)+(argb&255)/256.0-32768:Double.NaN;}
+ public static int shade(int col,double left,double above,double elevation){
+  if(!Double.isFinite(elevation)||!Double.isFinite(left)||!Double.isFinite(above))return col;
+  double factor=Math.max(.65,Math.min(1.25,1+(left+above-2*elevation)/600.0));
+  return 0xff000000|(Math.min(255,(int)(((col>>16)&255)*factor))<<16)|(Math.min(255,(int)(((col>>8)&255)*factor))<<8)|Math.min(255,(int)((col&255)*factor));
+ }
  public static int zoom(int range){return range<=80?7:range<=160?6:5;}
  public static double sweep(long elapsedMs){double p=Math.floorMod(elapsedMs,4200L)/4200.0;return -70+140*(p<.5?p*2:(1-p)*2);}
  public static double bearingAngle(double east,double north){return Math.toDegrees(Math.atan2(east,north));}

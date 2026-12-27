@@ -42,12 +42,19 @@ public final class RadarData {
   }catch(Exception e){return new Frame(lat,lon,range,time,null,null,0,"WX UNAVAILABLE");}
  }
  public static Frame terrain(double lat,double lon,int range){
-  int n=RadarMath.GRID,v=0;double[] h=new double[n*n];Arrays.fill(h,Double.NaN);
+  int n=RadarMath.GRID,v=0,z=RadarMath.terrainZoom(lat,range);double[] h=new double[n*n];Arrays.fill(h,Double.NaN);
+  Map<String,Bitmap> tiles=new HashMap<>();
   try{
-   StringBuilder b=new StringBuilder();for(int y=0;y<n;y++)for(int x=0;x<n;x++){double[] ll=RadarMath.point(lat,lon,(x-(n-1)/2.0)*2*range/n,((n-1)/2.0-y)*2*range/n);if(b.length()>0)b.append("%7C");b.append(String.format(Locale.US,"%.5f,%.5f",ll[0],ll[1]));}
-   JSONObject root=json("https://api.opentopodata.org/v1/eudem25m,mapzen?locations="+b);if(!"OK".equals(root.optString("status")))throw new IOException("elevation unavailable");JSONArray a=root.getJSONArray("results");if(a.length()!=h.length)throw new IOException("wrong elevation count");
-   for(int i=0;i<h.length;i++){JSONObject result=a.getJSONObject(i);if(!result.isNull("elevation")){double e=result.getDouble("elevation");if(Double.isFinite(e)){h[i]=e;v++;}}}
+   for(int y=0;y<n;y++)for(int x=0;x<n;x++){
+    double east=(x+.5-n/2.0)*2*range/n,north=(n/2.0-y-.5)*2*range/n;if(Math.hypot(east,north)>range)continue;
+    double[] ll=RadarMath.point(lat,lon,east,north);if(Math.abs(ll[0])>85)continue;
+    double tx=RadarMath.tileX(ll[1],z),ty=RadarMath.tileY(ll[0],z);int ix=(int)Math.floor(tx),iy=(int)Math.floor(ty),px=Math.min(255,(int)((tx-ix)*256)),py=Math.min(255,(int)((ty-iy)*256));
+    String key=Math.floorMod(ix,1<<z)+"/"+iy;
+    if(!tiles.containsKey(key)){Bitmap b=null;if(tiles.size()<16&&iy>=0&&iy<(1<<z))try{b=tile("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/"+z+"/"+key+".png");}catch(Exception ignored){}tiles.put(key,b);}
+    Bitmap b=tiles.get(key);if(b==null)continue;double e=RadarMath.terrarium(b.getPixel(px,py));if(Double.isFinite(e)&&e>=-12000&&e<=10000){h[y*n+x]=e;v++;}
+   }
    return new Frame(lat,lon,range,System.currentTimeMillis(),null,h,v,v==0?"TERRAIN UNAVAILABLE":"");
   }catch(Exception e){return new Frame(lat,lon,range,0,null,null,0,"TERRAIN UNAVAILABLE");}
+  finally{for(Bitmap b:tiles.values())if(b!=null)b.recycle();}
  }
 }
