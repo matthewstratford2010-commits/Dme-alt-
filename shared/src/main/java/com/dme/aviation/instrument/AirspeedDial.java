@@ -55,7 +55,7 @@ public final class AirspeedDial {
         path(new float[]{240,43,250,57,246,80,234,80,230,57},0xffdbbd32);
         line(240,47,240,73,1.2f,0xfff9df63);c.restore();
     }
-    public void draw(Canvas canvas,double knots,double mach,int unit,boolean demo,boolean night,double[] bugs,double demoLimit,boolean waiting,String machSource){
+    public void draw(Canvas canvas,double knots,double mach,int unit,boolean demo,boolean night,double[] bugs,double referenceLimit,boolean waiting,String machSource,String referenceLabel){
         c=canvas;ink=night?0xffdda66b:0xfff2eee2;blue=night?0xffc99c68:0xff8ebfce;amber=night?0xffe6b35a:0xffe5df77;
         circle(240,240,238,0xff101112);ring(240,240,235,4,night?0xff3d3b35:0xff555a5d);ring(240,240,228,3,0xff080909);
         fill(Color.BLACK);p.setShader(new RadialGradient(195,155,300,new int[]{night?0xff28221b:0xff373831,0xff0a0c0c},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,223,p);p.setShader(null);
@@ -81,7 +81,7 @@ public final class AirspeedDial {
         rect(94,224,164,251,4,0xff151612);rect(316,224,386,251,4,0xff151612);
         text(demo?"SIM":"GPS",129,242,18,demo?amber:blue,false);
         text(demo?"IAS":waiting?"NO FIX":"GS",351,242,waiting?13:18,demo?amber:blue,false);
-        if(demo)limit(demoLimit);
+        if(Double.isFinite(referenceLimit))limit(referenceLimit);
         if(Double.isFinite(knots))pointer(knots);
         fill(Color.BLACK);p.setShader(new RadialGradient(233,234,19,new int[]{0xff81847d,0xff343632,0xff111312},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,14,p);p.setShader(null);
         ring(240,240,14,1,0xff50534c);
@@ -101,6 +101,7 @@ public final class AirspeedDial {
         if(over)text("DISPLAY LIMIT",240,395,15,amber,false);
         else if(Double.isFinite(knots)&&knots>400)text("OFF SCALE",240,395,15,amber,false);
         for(double b:bugs)bug(b);
+        if(!referenceLabel.isEmpty())text(referenceLabel,240,416,13,amber,false);
         text("DME",240,437,13,blue,false);
     }
 }

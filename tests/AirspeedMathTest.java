@@ -13,6 +13,11 @@ public class AirspeedMathTest {
   double state=0;for(int i=0;i<200;i++)state=AirspeedMath.approach(state,200,.016,.005);near(state,200);
   double down=200;for(int i=0;i<200;i++)down=AirspeedMath.approach(down,0,.016,.005);near(down,0);
   if(!Double.isNaN(AirspeedMath.approach(100,Double.NaN,.016,.005)))throw new AssertionError("invalid input");
+  near(AirspeedMath.reference737(0),340);
+  near(AirspeedMath.reference737(3000),340);
+  if(!(AirspeedMath.reference737(10668)<300&&AirspeedMath.reference737(10668)>250))throw new AssertionError("cruise limit");
+  for(int h=1;h<=12500;h++)if(AirspeedMath.reference737(h)>AirspeedMath.reference737(h-1)+1e-8)throw new AssertionError("limit monotonicity");
+  if(!Double.isNaN(AirspeedMath.reference737(Double.NaN))||!Double.isNaN(AirspeedMath.reference737(13000)))throw new AssertionError("invalid altitude");
   System.out.println("Airspeed math checks passed");
  }
 }

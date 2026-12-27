@@ -5,6 +5,15 @@ public final class AirspeedMath {
     private AirspeedMath() {}
     public static final double[] SPEEDS = {0,60,80,100,120,140,160,180,200,250,300,350,400};
     public static final double[] ANGLES = {-22,0,29,57,90,119,145,165,187,228,258,282,310};
+    /** Illustrative ISA VMO/MMO crossover reference, not a measured flight limit. */
+    public static double reference737(double metres) {
+        if(!Double.isFinite(metres)||metres < -1000||metres > 12500) return Double.NaN;
+        double delta=metres<=11000?Math.pow(1-.0065*metres/288.15,5.2558797):
+            Math.pow(1-.0065*11000/288.15,5.2558797)*Math.exp(-(metres-11000)/6341.62);
+        double qc=delta*Math.expm1(3.5*Math.log1p(.2*.82*.82));
+        double cas=340.294*1.94384449*Math.sqrt(5*Math.expm1(Math.log1p(qc)/3.5));
+        return Math.min(340,cas);
+    }
     public static double factor(int unit) { return unit==1?1.150779448:unit==2?1.852:1; }
     public static String unit(int unit) { return unit==1?"MPH":unit==2?"KM/H":"KNOTS"; }
     public static double angle(double knots) {
