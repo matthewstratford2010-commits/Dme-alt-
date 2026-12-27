@@ -9,6 +9,7 @@ public final class RadarOrientation {
  private int lastMode=-1;
  public String label="NORTH / TRK WAIT";
  public static int mode(int n){return Math.max(TRACK,Math.min(NORTH,n));}
+ public double heldTrack(){return lastTrack;}
  public void observeTrack(double track,boolean valid){
   if(valid&&Double.isFinite(track))lastTrack=HeadingMath.normalize(track);
  }

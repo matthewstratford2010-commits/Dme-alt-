@@ -10,7 +10,15 @@ public final class RadarViewport {
  public static int pan(int step,int delta){return Math.max(-2,Math.min(2,step+delta));}
  public static double panNm(int range,int step){return range*.25*pan(step,0);}
  /** Buffer around ownship supports panning without requesting new data for every tap. */
- public static int coverage(int range){return Math.min(640,range*3);}
+ public static int coverage(int range){return (int)Math.ceil(range*1.15);}
+ /** The whole selected circle fits inside the downloaded footprint. */
+ public static boolean covers(int viewRange,int frameRange,double moved){return Double.isFinite(moved)&&moved>=0&&frameRange+1e-6>=viewRange+moved;}
+ public static final double HALF_SECTOR=80;
+ public static boolean inSector(double distance,double bearing,double forward,int range){
+  return Double.isFinite(distance)&&distance>=0&&distance<=range&&Double.isFinite(bearing)&&Double.isFinite(forward)&&Math.abs(Math.IEEEremainder(bearing-forward,360))<=HALF_SECTOR;
+ }
+ public static double sweep(long elapsedMs){double p=Math.floorMod(elapsedMs,4200L)/4200.0;return -HALF_SECTOR+2*HALF_SECTOR*(p<.5?p*2:(1-p)*2);}
+
  public static double movedLimit(int range){return Math.max(.03,range*.05);}
  public static double x(double distance,double bearing,double heading){return distance*Math.sin(Math.toRadians(bearing-heading));}
  public static double y(double distance,double bearing,double heading){return -distance*Math.cos(Math.toRadians(bearing-heading));}

@@ -117,18 +117,22 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  RadarData.Frame radarWeatherCache,radarTerrainCache;
  final RadarOrientation radarOrientation=new RadarOrientation();
  double radarTilt=0;
- long radarLastRequest=0,radarFrameReceived=0;
+ long radarLastTerrain=0,radarLastWeather=0,radarFrameReceived=0,radarNotBefore=0;
+ Thread radarWorker;boolean radarFailed=false;
  String radarStatus="TAP TO ENABLE";
  void loadRadar(android.content.SharedPreferences p){radarOrientationMode=RadarOrientation.mode(p.getInt("radarOrientationMode",RadarOrientation.TRACK));radarEnabled=p.getBoolean("radarEnabled",false);radarTerrain=p.getBoolean("radarTerrain",false);radarBeam=p.getBoolean("radarBeam",false);radarRangeIndex=RadarViewport.index(p.getInt("radarPhoneRange",RadarMath.RANGES[Math.max(0,Math.min(RadarMath.RANGES.length-1,p.getInt("radarRange",2)))]));radarTilt=Math.max(-15,Math.min(15,p.getFloat("radarTilt",0)));}
  void saveRadar(){getPreferences(0).edit().putInt("radarOrientationMode",radarOrientationMode).putBoolean("radarEnabled",radarEnabled).putBoolean("radarTerrain",radarTerrain).putBoolean("radarBeam",radarBeam).putInt("radarPhoneRange",RadarViewport.range(radarRangeIndex)).putFloat("radarTilt",(float)radarTilt).apply();}
- void clearRadar(){radarToken++;trafficFrame=null;trafficToken++;radarFrame=null;radarWeatherCache=null;radarTerrainCache=null;radarFrameReceived=0;radarStatus="WAITING";saveRadar();face.invalidate();}
+ void cancelRadarFetch(){
+  radarToken++;if(radarWorker!=null)radarWorker.interrupt();radarWorker=null;radarBusy=false;radarFailed=false;radarNotBefore=SystemClock.elapsedRealtime()+450;
+ }
+ void clearRadar(){cancelRadarFetch();trafficFrame=null;trafficToken++;radarFrame=null;radarWeatherCache=null;radarTerrainCache=null;radarFrameReceived=0;radarStatus="WAITING";saveRadar();face.invalidate();}
  void setRadarLayer(boolean terrain){
-  if(radarTerrain==terrain)return;radarTerrain=terrain;radarToken++;
+  if(radarTerrain==terrain)return;radarTerrain=terrain;cancelRadarFetch();
   radarFrame=terrain?radarTerrainCache:radarWeatherCache;radarFrameReceived=0;radarStatus="LAYER CHANGED";saveRadar();face.invalidate();
  }
  void setRadarRange(int index){
   index=RadarViewport.step(index,0);if(index==radarRangeIndex)return;
-  radarRangeIndex=index;radarToken++;radarStatus="RANGE CHANGED";saveRadar();face.invalidate();
+  radarRangeIndex=index;cancelRadarFetch();radarStatus="RANGE CHANGED";saveRadar();face.invalidate();
  }
  void radarTap(int id){
   switch(id){
@@ -168,18 +172,26 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  }
  boolean radarTrackValid(){return freshDistanceFix()&&machSpeedReliable&&gs>=3&&Double.isFinite(machTrack);}
  void refreshRadar(long now){
-  if(!active||page!=10||!radarEnabled||radarBusy||!freshDistanceFix())return;
+  if(!active||page!=10||!radarEnabled||radarBusy||!freshDistanceFix()||now<radarNotBefore)return;
   int viewRange=RadarViewport.range(radarRangeIndex),r=RadarViewport.coverage(viewRange);boolean terr=radarTerrain;
   double moved=radarFrame==null?Double.POSITIVE_INFINITY:DistanceMath.nm(machLat,machLon,radarFrame.lat,radarFrame.lon,0,0);
-  long interval=radarFrame==null?30000:terr?300000:300000;
-  boolean needed=radarFrame==null||radarFrame.valid==0||radarFrame.range!=r||!Double.isFinite(moved)||moved>RadarViewport.movedLimit(viewRange)||now-radarFrameReceived>interval;
-  if(!needed||radarLastRequest>0&&now-radarLastRequest<(radarFrame==null||radarFrame.valid==0||radarFrame.range!=r?30000:60000))return;
-  radarLastRequest=now;radarBusy=true;radarStatus="FETCHING";final int token=radarToken;final double lat=machLat,lon=machLon;
-  new Thread(()->{RadarData.Frame f=terr?RadarData.terrain(lat,lon,r):RadarData.weather(lat,lon,r);runOnUiThread(()->{
-   radarBusy=false;if(isFinishing()||isDestroyed())return;
-   if(token==radarToken&&radarEnabled){if(f.valid>0||radarFrame==null){radarFrame=f;radarFrameReceived=SystemClock.elapsedRealtime();if(f.valid>0){if(terr)radarTerrainCache=f;else radarWeatherCache=f;}}radarStatus=f.valid>0?"":f.error;}
-   face.invalidate();
-  });},"DME Radar").start();
+  boolean covers=radarFrame!=null&&radarFrame.valid>0&&RadarViewport.covers(viewRange,radarFrame.range,moved);
+  boolean needed=!covers||radarFrame.range!=r||moved>RadarViewport.movedLimit(viewRange)||now-radarFrameReceived>300000;
+  long last=terr?radarLastTerrain:radarLastWeather;
+  long minimum=terr?(radarFailed?15000:!covers||radarFrame.range!=r?1800:60000):(!covers||radarFrame.range!=r?30000:60000);
+  if(!needed||last>0&&now-last<minimum)return;
+  if(terr)radarLastTerrain=now;else radarLastWeather=now;
+  radarBusy=true;radarStatus="FETCHING "+viewRange+" NM";final int token=radarToken;final double lat=machLat,lon=machLon;
+  radarWorker=new Thread(()->{
+   RadarData.Frame f=terr?RadarData.terrainViewport(lat,lon,r):RadarData.weather(lat,lon,r);
+   runOnUiThread(()->{
+    if(token!=radarToken||isFinishing()||isDestroyed())return;
+    radarWorker=null;radarBusy=false;if(!radarEnabled)return;
+    radarFailed=f.valid==0;
+    if(f.valid>0||radarFrame==null){radarFrame=f;radarFrameReceived=SystemClock.elapsedRealtime();if(f.valid>0){if(terr)radarTerrainCache=f;else radarWeatherCache=f;}}
+    radarStatus=f.valid>0?(f.error.isEmpty()?"":f.error):f.error;face.invalidate();
+   });
+  },"DME Radar");radarWorker.start();
  }
  void nextPage(boolean forward){
   if(hsiEdit)lockHsi();
@@ -260,7 +272,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
    if(face!=null)face.postInvalidateOnAnimation();
   }
  };
- boolean needsHeadingSensor(){return (page==9&&hsiMag)||(page==10&&radarOrientationMode==RadarOrientation.HEADING);}
+ boolean needsHeadingSensor(){return (page==9&&hsiMag)||(page==10&&radarOrientationMode!=RadarOrientation.TRACK);}
  void updateHeadingSensor(){
   if(!active||!needsHeadingSensor()){stopHeadingSensor();return;}
   if(headingSensor!=null)return;
@@ -1166,19 +1178,23 @@ public class Main extends Activity implements SensorEventListener, LocationListe
   long now=SystemClock.elapsedRealtime();refreshRadar(now);refreshTraffic(now);
   int range=RadarViewport.range(radarRangeIndex);boolean fix=freshDistanceFix();updateHeadingSensor();double compassTrue=fix?HeadingMath.trueAngle(currentMagHeading(),magDeclination):Double.NaN;
   double hd=radarOrientation.update(radarOrientationMode,now,machTrack,radarTrackValid(),compassTrue);
+  double forward=Double.NaN;String orient=radarOrientation.label;
+  if(radarOrientationMode==RadarOrientation.NORTH){forward=radarTrackValid()?machTrack:Double.isFinite(compassTrue)?compassTrue:radarOrientation.heldTrack();orient=radarTrackValid()?"NORTH / TRK":Double.isFinite(compassTrue)?"NORTH / HDG":Double.isFinite(forward)?"NORTH / HOLD":"NORTH / WAIT";}
+  else if(!orient.contains("WAIT"))forward=hd;
   RadarData.Frame frame=radarFrame;String status=radarStatus;
   if(!radarEnabled){frame=null;status="STANDBY / TAP TO ENABLE";}
   else if(!fix){frame=null;status="NO FRESH GPS";}
   else if(frame!=null&&frame.valid>0){
    double moved=DistanceMath.nm(machLat,machLon,frame.lat,frame.lon,0,0);
-   if(!Double.isFinite(moved)||moved>Math.max(range,frame.range*.65)){frame=null;status="POSITION CHANGED / WAIT";}
+   if(!RadarViewport.covers(range,frame.range,moved)){frame=null;status=radarFailed?radarStatus:radarBusy?"LOADING "+range+" NM":"REQUEST "+range+" NM QUEUED";}
    else if(!radarTerrain&&(System.currentTimeMillis()-frame.dataTime>30*60000L||System.currentTimeMillis()<frame.dataTime-60000L)){frame=null;status="STALE WX / WAIT";}
-   else if(radarBusy)status="UPDATING SNAPSHOT";else if(frame.range!=RadarViewport.coverage(range))status="CACHED ZOOM • REFRESH QUEUED";else if(status.isEmpty()||status.equals("LAYER CHANGED")||status.equals("RANGE CHANGED"))status=radarTerrain?"REAL ELEVATION / SNAPSHOT":"SNAPSHOT / GREY = UNKNOWN";
-  }else if(radarBusy)status="FETCHING DATA";else if(status.isEmpty())status="WAITING FOR DATA";
+   else if(radarBusy)status="UPDATING SNAPSHOT";else if(!frame.error.isEmpty())status=frame.error;else if(status.isEmpty()||status.equals("LAYER CHANGED")||status.equals("RANGE CHANGED"))status=radarTerrain?"REAL ELEVATION / SNAPSHOT":"SNAPSHOT / GREY = UNKNOWN";
+  }else if(radarBusy)status="LOADING "+range+" NM";else if(!radarFailed)status="REQUEST "+range+" NM QUEUED";
   SharedTarget t=dmeTarget();double bearing=frame==null||t==null?Double.NaN:HeadingMath.bearing(machLat,machLon,t.lat,t.lon,gpsAccuracy,now-gpsT),distance=frame==null||t==null?Double.NaN:t.distance(machLat,machLon,gpsAccuracy,now-gpsT);
-  long wall=System.currentTimeMillis();int coverage=RadarViewport.coverage(range);ArrayList<RadarDial.Contact> contacts=trafficContacts(wall,fix,coverage);
+  long wall=System.currentTimeMillis();ArrayList<RadarDial.Contact> contacts=trafficContacts(wall,fix,range);
+  final double sectorForward=forward;contacts.removeIf(t0->!RadarViewport.inSector(t0.distance,t0.bearing,sectorForward,range));
   if(!radarTerrain&&frame!=null&&frame.valid>0)status+=" • WX "+Math.max(0,(wall-frame.dataTime)/60000)+"m";
-  radarPhonePanel.draw(c,panelHeight,frame,radarTerrain,range,radarPan,hd,radarOrientation.label,radarTilt,fix&&observerMslAcc<=100?observerMsl:Double.NaN,radarBeam,now,radarEnabled,fix,status,machLat,machLon,bearing,distance,contacts,trafficLabel(wall,fix,coverage,contacts.size()),trafficEnabled,radarOrientationMode);
+  radarPhonePanel.draw(c,panelHeight,frame,radarTerrain,range,radarPan,hd,forward,orient,radarTilt,fix&&observerMslAcc<=100?observerMsl:Double.NaN,radarBeam,now,radarEnabled,fix,status,machLat,machLon,bearing,distance,contacts,trafficLabel(wall,fix,range,contacts.size()),trafficEnabled,radarOrientationMode);
   if(active&&radarEnabled)postInvalidateDelayed(65);
  }
  void drawHsi(){

@@ -55,56 +55,71 @@ final class RadarPhonePanel {
  }
  private static float sx(float x,float scale,double d,double b,double h){return x+(float)(scale*RadarViewport.x(d,b,h));}
  private static float sy(float y,float scale,double d,double b,double h){return y+(float)(scale*RadarViewport.y(d,b,h));}
- void draw(Canvas cv,float h,RadarData.Frame f,boolean terr,int range,int pan,double heading,String orientation,double tilt,double msl,boolean beam,long now,boolean enabled,boolean fix,String status,double lat,double lon,double targetBearing,double targetNm,List<RadarDial.Contact> traffic,String trafficStatus,boolean trafficEnabled,int orientationMode){
+ void draw(Canvas cv,float h,RadarData.Frame f,boolean terr,int range,int pan,double heading,double forward,String orientation,double tilt,double msl,boolean beam,long now,boolean enabled,boolean fix,String status,double lat,double lon,double targetBearing,double targetNm,List<RadarDial.Contact> traffic,String trafficStatus,boolean trafficEnabled,int orientationMode){
   c=cv;fill(0,0,480,h,BG);
   text(terr?"TERRAIN RADAR":"WEATHER RADAR",229,29,25,GREEN);
   text(String.format(Locale.US,"%03d° %s",Math.round(heading)%360,orientation),229,49,15,FG);
   button(BACK,h,"‹ HSI",false,true);button(SETTINGS,h,"SETTINGS",false,true);
   button(WX,h,"WXR",!terr,true);button(TERR,h,"TERR",terr,true);
   button(ORIENT,h,orientationMode==RadarOrientation.HEADING?"HDG UP":orientationMode==RadarOrientation.NORTH?"NORTH":"TRK UP",true,true);button(TFC,h,trafficEnabled?"TFC ON":"TFC OFF",trafficEnabled,true);
-  float top=mapTop(),bottom=mapBottom(h),left=10,right=470,x=240,cy=(top+bottom)/2,scale=220f/range,y=cy+(float)(RadarViewport.panNm(range,pan)*scale);
-  c.save();c.clipRect(left,top,right,bottom);
-  fill(left,top,right,bottom,RadarMath.UNKNOWN);
-  if(f!=null&&f.valid>0&&fix){
-   double[] offset=RadarViewport.offset(lat,lon,f.lat,f.lon,heading);
-   float ox=x+(float)(offset[0]*scale),oy=y+(float)(offset[1]*scale),r=f.range*scale;
-   if(Float.isFinite(ox)&&Float.isFinite(oy)){
-    Bitmap b=terr&&f.terrain!=null?terrainImage(f,beam,tilt,msl):!terr?f.wx:null;
-    if(b!=null){c.save();c.rotate((float)-heading,ox,oy);ink(Color.WHITE);p.setFilterBitmap(false);c.drawBitmap(b,null,new RectF(ox-r,oy-r,ox+r,oy+r),p);c.restore();}
+  float top=mapTop(),bottom=mapBottom(h),left=10,right=470,cy=(top+31+bottom)/2;
+  boolean forwardKnown=Double.isFinite(forward);double axis=forwardKnown?Math.IEEEremainder(forward-heading,360):0;
+  // Fit the whole 160-degree sector into the viewport, including north-up rotation.
+  double minX=0,maxX=0,minY=0,maxY=0;
+  for(int a=-80;a<=80;a++){double px=RadarViewport.x(1,axis+a,0),py=RadarViewport.y(1,axis+a,0);minX=Math.min(minX,px);maxX=Math.max(maxX,px);minY=Math.min(minY,py);maxY=Math.max(maxY,py);}
+  float radius=(float)Math.min(440/Math.max(.01,maxX-minX),Math.max(30,bottom-top-67)/Math.max(.01,maxY-minY)),scale=radius/range;
+  float x=240-(float)((minX+maxX)*radius/2),y=cy-(float)((minY+maxY)*radius/2)+(float)(RadarViewport.panNm(range,pan)*scale);
+  c.save();c.clipRect(left,top+32,right,bottom);
+  fill(left,top+32,right,bottom,BG);
+  Path sector=new Path();sector.moveTo(x,y);sector.arcTo(x-radius,y-radius,x+radius,y+radius,(float)(axis-170),160,false);sector.close();
+  if(fix&&forwardKnown){
+   c.save();c.clipPath(sector);fill(left,top+32,right,bottom,RadarMath.UNKNOWN);
+   if(f!=null&&f.valid>0){
+    double[] offset=RadarViewport.offset(lat,lon,f.lat,f.lon,heading);
+    float ox=x+(float)(offset[0]*scale),oy=y+(float)(offset[1]*scale),r=f.range*scale;
+    if(Float.isFinite(ox)&&Float.isFinite(oy)){
+     Bitmap b=terr&&f.terrain!=null?terrainImage(f,beam,tilt,msl):!terr?f.wx:null;
+     if(b!=null){c.save();c.rotate((float)-heading,ox,oy);ink(Color.WHITE);p.setFilterBitmap(false);c.drawBitmap(b,null,new RectF(ox-r,oy-r,ox+r,oy+r),p);c.restore();}
+    }
+   }else{
+    for(float i=-h;i<480;i+=25)line(i,bottom,i+bottom-top,top,1,0xff344149);
    }
-  }else{
-   fill(left,top,right,bottom,0xff152127);for(float i=-h;i<480;i+=25)line(i,bottom,i+bottom-top,top,1,0xff25343b);
-   text(enabled?status:"RADAR STANDBY",240,cy-8,20,AMBER);
-  }
-  if(fix&&enabled){
-   float radius=range*scale;double a=RadarMath.sweep(now);
-   ink(0x244bf19a);c.drawArc(x-radius,y-radius,x+radius,y+radius,(float)(a-98),16,true,p);
-   line(x,y,sx(x,scale,range,a,0),sy(y,scale,range,a,0),1.7f,GREEN);
-  }
-  if(fix){
-   for(int i=1;i<=4;i++){float r=range*scale*i/4;ring(x,y,r,i==4?1.8f:1,0xff829d9b);float d=range*i/4f;text(d==Math.round(d)?String.format(Locale.US,"%.0f",d):String.format(Locale.US,"%.2f",d),x-r*.707f,y-r*.707f-4,14,FG);}
-   for(int a=0;a<360;a+=10){float r=range*scale;line(sx(x,1,r-5,a,0),sy(y,1,r-5,a,0),sx(x,1,r,a,0),sy(y,1,r,a,0),a%30==0?2:1,FG);if(a%30==0)text(String.format(Locale.US,"%02d",Math.round(HeadingMath.normalize(heading+a)/10)%36),sx(x,1,r-18,a,0),sy(y,1,r-18,a,0)+5,15,FG);}
-   if(Double.isFinite(targetBearing)&&Double.isFinite(targetNm)&&targetNm<=RadarViewport.coverage(range)){
+   if(enabled){
+    double a=axis+RadarViewport.sweep(now);
+    ink(0x244bf19a);c.drawArc(x-radius,y-radius,x+radius,y+radius,(float)(a-98),16,true,p);
+    line(x,y,sx(x,scale,range,a,0),sy(y,scale,range,a,0),1.7f,GREEN);
+   }
+   c.restore();
+   for(int i=1;i<=4;i++){
+    float r=radius*i/4;ink(0xffa4beb7);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(i==4?1.8f:1);c.drawArc(x-r,y-r,x+r,y+r,(float)(axis-170),160,false,p);p.setStyle(Paint.Style.FILL);
+    float d=range*i/4f;String label=d==Math.round(d)?String.format(Locale.US,"%.0f",d):String.format(Locale.US,"%.2f",d);
+    text(label,sx(x,1,r-12,axis-57,0),sy(y,1,r-12,axis-57,0)-3,14,FG);
+   }
+   line(x,y,sx(x,1,radius,axis-80,0),sy(y,1,radius,axis-80,0),1,0xffa4beb7);line(x,y,sx(x,1,radius,axis+80,0),sy(y,1,radius,axis+80,0),1,0xffa4beb7);
+   for(int a=-80;a<=80;a+=10){double b=axis+a;line(sx(x,1,radius-6,b,0),sy(y,1,radius-6,b,0),sx(x,1,radius,b,0),sy(y,1,radius,b,0),a%30==0?2:1,FG);if(a%30==0)text(String.format(Locale.US,"%02d",Math.round(HeadingMath.normalize(heading+b)/10)%36),sx(x,1,radius-19,b,0),sy(y,1,radius-19,b,0)+5,15,FG);}
+   c.save();c.clipPath(sector);
+   if(RadarViewport.inSector(targetNm,targetBearing,forward,range)){
     float xx=sx(x,scale,targetNm,targetBearing,heading),yy=sy(y,scale,targetNm,targetBearing,heading);
     line(x,y,xx,yy,2,0xffdc86ef);ink(0xffdc86ef);c.drawCircle(xx,yy,4,p);
    }
    ArrayList<float[]> labels=new ArrayList<>();int shown=0;
    if(traffic!=null)for(RadarDial.Contact t:traffic){
-    if(shown>=35||!Double.isFinite(t.distance)||!Double.isFinite(t.bearing))continue;
+    if(shown>=35||!RadarViewport.inSector(t.distance,t.bearing,forward,range))continue;
     float xx=sx(x,scale,t.distance,t.bearing,heading),yy=sy(y,scale,t.distance,t.bearing,heading);
-    if(xx<left+6||xx>right-6||yy<top+6||yy>bottom-6)continue;shown++;
+    if(xx<left+6||xx>right-6||yy<top+32+6||yy>bottom-6)continue;shown++;
     Path d=new Path();d.moveTo(xx,yy-5);d.lineTo(xx+5,yy);d.lineTo(xx,yy+5);d.lineTo(xx-5,yy);d.close();
     ink(BG);c.drawPath(d,p);ink(CYAN);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f);c.drawPath(d,p);p.setStyle(Paint.Style.FILL);
     boolean free=true;for(float[] at:labels)if(Math.abs(at[0]-xx)<53&&Math.abs(at[1]-yy)<20){free=false;break;}
-    if(free){text(t.label+t.trend,Math.max(left+28,Math.min(right-28,xx)),yy<top+22?yy+17:yy-9,13,CYAN);labels.add(new float[]{xx,yy});}
+    if(free){text(t.label+t.trend,Math.max(left+28,Math.min(right-28,xx)),yy<top+54?yy+17:yy-9,13,CYAN);labels.add(new float[]{xx,yy});}
    }
-   // Ownship uses GPS point; pan moves it and all associated range rings together.
-   Path ship=new Path();ship.moveTo(x,y-12);ship.lineTo(x-11,y+10);ship.lineTo(x,y+5);ship.lineTo(x+11,y+10);ship.close();ink(BG);c.drawPath(ship,p);ink(FG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);c.drawPath(ship,p);p.setStyle(Paint.Style.FILL);
-  }
+   c.restore();
+   c.save();c.rotate((float)axis,x,y);Path ship=new Path();ship.moveTo(x,y-12);ship.lineTo(x-11,y+10);ship.lineTo(x,y+5);ship.lineTo(x+11,y+10);ship.close();ink(BG);c.drawPath(ship,p);ink(FG);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);c.drawPath(ship,p);p.setStyle(Paint.Style.FILL);c.restore();
+   if(f==null||f.valid==0){float tx=sx(x,1,radius*.58f,axis,0),ty=sy(y,1,radius*.58f,axis,0);text(enabled?"LOADING / NO DATA":"RADAR STANDBY",Math.max(100,Math.min(380,tx)),ty,16,AMBER);}
+  }else text(!fix?"WAITING FOR GPS":"SET FORWARD HEADING / GPS TRACK",240,cy,18,AMBER);
   c.restore();
   ink(EDGE);p.setStrokeWidth(1.4f);p.setStyle(Paint.Style.STROKE);c.drawRect(left,top,right,bottom,p);p.setStyle(Paint.Style.FILL);
   fill(11,top+1,469,top+31,0xc4071016);
-  text(range+" NM RANGE  •  "+(pan==0?"CENTERED":String.format(Locale.US,"PAN %s %.2f NM",pan>0?"↑":"↓",Math.abs(RadarViewport.panNm(range,pan)))),240,top+23,17,FG);
+  text(range+" NM  •  160°  •  "+(pan==0?"FORWARD":String.format(Locale.US,"PAN %s %.2f NM",pan>0?"↑":"↓",Math.abs(RadarViewport.panNm(range,pan)))),240,top+23,17,FG);
   float b=bottom; text(status,240,b+17,14,AMBER);
   text(trafficStatus,240,b+34,13,CYAN);
   text(terr?(beam?"TERR BEAM DEMO • TILT "+String.format(Locale.US,"%+.1f°",tilt):"ELEVATION • MAPZEN/AWS"):"RAINVIEWER COMPOSITE • TILT DEMO "+String.format(Locale.US,"%+.1f°",tilt),240,b+49,13,CYAN);
