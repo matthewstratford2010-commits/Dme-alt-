@@ -1,5 +1,5 @@
 package com.dme.aviation.phone;
-import com.dme.aviation.instrument.CduPanel;import com.dme.aviation.instrument.TrafficData;import com.dme.aviation.instrument.TrafficMath;import com.dme.aviation.instrument.RadarOrientation;import com.dme.aviation.instrument.RadarMath;import com.dme.aviation.instrument.RadarData;import com.dme.aviation.instrument.RadarDial;import com.dme.aviation.instrument.HeadingMath;import com.dme.aviation.instrument.CourseTurn;import com.dme.aviation.instrument.SharedTarget;import com.dme.aviation.instrument.TrackObservation;import com.dme.aviation.instrument.HsiDial;import com.dme.aviation.instrument.TripLog;import com.dme.aviation.instrument.TripStore;import com.dme.aviation.instrument.TripRecorderService;import com.dme.aviation.instrument.TripPlotDial;import com.dme.aviation.instrument.GnssQuality;import com.dme.aviation.instrument.RoutePlan;import com.dme.aviation.instrument.RoutePresets;import com.dme.aviation.instrument.RouteString;import com.dme.aviation.instrument.RouteDial;import com.dme.aviation.instrument.WaypointBook;import com.dme.aviation.instrument.VorLookup;import com.dme.aviation.instrument.DistanceMath;import com.dme.aviation.instrument.DistanceDial;import com.dme.aviation.instrument.RunwayObservation;import com.dme.aviation.instrument.AttitudeMath;import com.dme.aviation.instrument.AttitudeDial;
+import com.dme.aviation.instrument.CduPanel;import com.dme.aviation.instrument.TrafficData;import com.dme.aviation.instrument.TrafficMath;import com.dme.aviation.instrument.RadarViewport;import com.dme.aviation.instrument.RadarOrientation;import com.dme.aviation.instrument.RadarMath;import com.dme.aviation.instrument.RadarData;import com.dme.aviation.instrument.RadarDial;import com.dme.aviation.instrument.HeadingMath;import com.dme.aviation.instrument.CourseTurn;import com.dme.aviation.instrument.SharedTarget;import com.dme.aviation.instrument.TrackObservation;import com.dme.aviation.instrument.HsiDial;import com.dme.aviation.instrument.TripLog;import com.dme.aviation.instrument.TripStore;import com.dme.aviation.instrument.TripRecorderService;import com.dme.aviation.instrument.TripPlotDial;import com.dme.aviation.instrument.GnssQuality;import com.dme.aviation.instrument.RoutePlan;import com.dme.aviation.instrument.RoutePresets;import com.dme.aviation.instrument.RouteString;import com.dme.aviation.instrument.RouteDial;import com.dme.aviation.instrument.WaypointBook;import com.dme.aviation.instrument.VorLookup;import com.dme.aviation.instrument.DistanceMath;import com.dme.aviation.instrument.DistanceDial;import com.dme.aviation.instrument.RunwayObservation;import com.dme.aviation.instrument.AttitudeMath;import com.dme.aviation.instrument.AttitudeDial;
 import com.dme.aviation.instrument.AltitudeDrumMotion;import com.dme.aviation.instrument.MetarLookup;
 import com.dme.aviation.instrument.MachMath;import com.dme.aviation.instrument.WindsAloft;
 import com.dme.aviation.instrument.AirspeedMath;import com.dme.aviation.instrument.AirspeedDial;
@@ -61,7 +61,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  void stopAttitude(){
   dhTestUntil=0;suspendAttitude();attitudeDemo=false;attitudeStart=0;cageStart=0;cagePrior=null;
  }
- final RadarDial radarDial=new RadarDial();
+ final RadarPhonePanel radarPhonePanel=new RadarPhonePanel();
  boolean trafficEnabled=false,trafficBusy=false;
  TrafficData.Frame trafficFrame;
  int trafficToken=0;
@@ -77,7 +77,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  void trafficDetails(){
   long now=System.currentTimeMillis();if(!radarEnabled||!trafficEnabled||!freshDistanceFix()||trafficFrame==null||!TrafficMath.fresh(now,trafficFrame.stamp)||!trafficError.isEmpty()){notice("No fresh traffic feed");return;}
   ArrayList<TrafficData.Aircraft> list=new ArrayList<>(trafficFrame.aircraft);list.sort((a,b)->Double.compare(DistanceMath.nm(machLat,machLon,a.lat,a.lon,0,0),DistanceMath.nm(machLat,machLon,b.lat,b.lon,0,0)));
-  ArrayList<String> rows=new ArrayList<>();int range=RadarMath.RANGES[radarRangeIndex];for(TrafficData.Aircraft a:list){double d=DistanceMath.nm(machLat,machLon,a.lat,a.lon,0,0);if(rows.size()>=50||!TrafficMath.fresh(now,a.stamp)||!Double.isFinite(d)||d>range)continue;rows.add(String.format(Locale.US,"%s • %s%s • %.1f NM • %ds",a.flight.isEmpty()?"UNKNOWN":a.flight,TrafficMath.altitude(a.baro),TrafficMath.trend(a.rate),d,Math.max(0,(now-a.stamp)/1000)));}
+  ArrayList<String> rows=new ArrayList<>();int range=RadarViewport.range(radarRangeIndex);for(TrafficData.Aircraft a:list){double d=DistanceMath.nm(machLat,machLon,a.lat,a.lon,0,0);if(rows.size()>=50||!TrafficMath.fresh(now,a.stamp)||!Double.isFinite(d)||d>range)continue;rows.add(String.format(Locale.US,"%s • %s%s • %.1f NM • %ds",a.flight.isEmpty()?"UNKNOWN":a.flight,TrafficMath.altitude(a.baro),TrafficMath.trend(a.rate),d,Math.max(0,(now-a.stamp)/1000)));}
   if(rows.isEmpty())rows.add("No fresh aircraft reports in range (coverage not guaranteed)");
   new AlertDialog.Builder(this).setTitle("ADS-B reports / observation only").setItems(rows.toArray(new String[0]),null).setPositiveButton("Close",null).show();
  }
@@ -87,7 +87,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
   if(day!=trafficDay){trafficDay=day;trafficCount=0;saveTraffic();}
   if(now<trafficBackoffUntil||trafficCount>=200||trafficLastRequest>0&&elapsed-trafficLastRequest<60000)return;
   trafficLastRequest=elapsed;trafficBusy=true;trafficCount++;saveTraffic();
-  final int token=trafficToken,radius=Math.min(250,RadarMath.RANGES[radarRangeIndex]);final double lat=machLat,lon=machLon;
+  final int token=trafficToken,radius=Math.min(250,RadarViewport.coverage(RadarViewport.range(radarRangeIndex)));final double lat=machLat,lon=machLon;
   new Thread(()->{TrafficData.Frame f=TrafficData.fetch(lat,lon,radius);runOnUiThread(()->{
    trafficBusy=false;if(isFinishing()||isDestroyed())return;if(f.retryMs>0){trafficBackoffUntil=System.currentTimeMillis()+f.retryMs;saveTraffic();}
    if(token==trafficToken&&trafficEnabled){trafficFrame=f;trafficError=f.error;}face.invalidate();
@@ -113,20 +113,44 @@ public class Main extends Activity implements SensorEventListener, LocationListe
 
  RadarData.Frame radarFrame;
  boolean radarEnabled=false,radarTerrain=false,radarBeam=false,radarBusy=false;
- int radarRangeIndex=2,radarToken=0,radarOrientationMode=RadarOrientation.TRACK;
+ int radarRangeIndex=5,radarToken=0,radarOrientationMode=RadarOrientation.TRACK,radarPan=0;
+ RadarData.Frame radarWeatherCache,radarTerrainCache;
  final RadarOrientation radarOrientation=new RadarOrientation();
  double radarTilt=0;
  long radarLastRequest=0,radarFrameReceived=0;
  String radarStatus="TAP TO ENABLE";
- void loadRadar(android.content.SharedPreferences p){radarOrientationMode=RadarOrientation.mode(p.getInt("radarOrientationMode",RadarOrientation.TRACK));radarEnabled=p.getBoolean("radarEnabled",false);radarTerrain=p.getBoolean("radarTerrain",false);radarBeam=p.getBoolean("radarBeam",false);radarRangeIndex=Math.max(0,Math.min(RadarMath.RANGES.length-1,p.getInt("radarRange",2)));radarTilt=Math.max(-15,Math.min(15,p.getFloat("radarTilt",0)));}
- void saveRadar(){getPreferences(0).edit().putInt("radarOrientationMode",radarOrientationMode).putBoolean("radarEnabled",radarEnabled).putBoolean("radarTerrain",radarTerrain).putBoolean("radarBeam",radarBeam).putInt("radarRange",radarRangeIndex).putFloat("radarTilt",(float)radarTilt).apply();}
- void clearRadar(){radarToken++;trafficFrame=null;trafficToken++;radarFrame=null;radarFrameReceived=0;radarStatus="WAITING";saveRadar();face.invalidate();}
+ void loadRadar(android.content.SharedPreferences p){radarOrientationMode=RadarOrientation.mode(p.getInt("radarOrientationMode",RadarOrientation.TRACK));radarEnabled=p.getBoolean("radarEnabled",false);radarTerrain=p.getBoolean("radarTerrain",false);radarBeam=p.getBoolean("radarBeam",false);radarRangeIndex=RadarViewport.index(p.getInt("radarPhoneRange",RadarMath.RANGES[Math.max(0,Math.min(RadarMath.RANGES.length-1,p.getInt("radarRange",2)))]));radarTilt=Math.max(-15,Math.min(15,p.getFloat("radarTilt",0)));}
+ void saveRadar(){getPreferences(0).edit().putInt("radarOrientationMode",radarOrientationMode).putBoolean("radarEnabled",radarEnabled).putBoolean("radarTerrain",radarTerrain).putBoolean("radarBeam",radarBeam).putInt("radarPhoneRange",RadarViewport.range(radarRangeIndex)).putFloat("radarTilt",(float)radarTilt).apply();}
+ void clearRadar(){radarToken++;trafficFrame=null;trafficToken++;radarFrame=null;radarWeatherCache=null;radarTerrainCache=null;radarFrameReceived=0;radarStatus="WAITING";saveRadar();face.invalidate();}
+ void setRadarLayer(boolean terrain){
+  if(radarTerrain==terrain)return;radarTerrain=terrain;radarToken++;
+  radarFrame=terrain?radarTerrainCache:radarWeatherCache;radarFrameReceived=0;radarStatus="LAYER CHANGED";saveRadar();face.invalidate();
+ }
+ void setRadarRange(int index){
+  index=RadarViewport.step(index,0);if(index==radarRangeIndex)return;
+  radarRangeIndex=index;radarToken++;radarStatus="RANGE CHANGED";saveRadar();face.invalidate();
+ }
+ void radarTap(int id){
+  switch(id){
+   case RadarPhonePanel.WX:setRadarLayer(false);break;
+   case RadarPhonePanel.TERR:setRadarLayer(true);break;
+   case RadarPhonePanel.ORIENT:chooseRadarOrientation();break;
+   case RadarPhonePanel.TFC:toggleTraffic();break;
+   case RadarPhonePanel.ZOOM_IN:setRadarRange(RadarViewport.step(radarRangeIndex,-1));break;
+   case RadarPhonePanel.ZOOM_OUT:setRadarRange(RadarViewport.step(radarRangeIndex,1));break;
+   case RadarPhonePanel.PAN_UP:radarPan=RadarViewport.pan(radarPan,1);face.invalidate();break;
+   case RadarPhonePanel.PAN_DOWN:radarPan=RadarViewport.pan(radarPan,-1);face.invalidate();break;
+   case RadarPhonePanel.CENTER:radarPan=0;face.invalidate();break;
+   case RadarPhonePanel.BACK:nextPage(false);break;
+   default:radarOptions();
+  }
+ }
  void radarOptions(){
-  String[] rows={radarEnabled?"Standby / stop online radar":"Enable online radar",radarTerrain?"Weather composite":"Terrain elevation", "Range: "+RadarMath.RANGES[radarRangeIndex]+" NM","Tilt: "+String.format(Locale.US,"%+.1f°",radarTilt),radarBeam?"Terrain beam simulation ON":"Terrain beam simulation OFF","Refresh data",trafficEnabled?"Traffic overlay ON":"Traffic overlay OFF","Aircraft report list","Orientation: "+RadarOrientation.MODES[radarOrientationMode],"Data sources and limitations"};
+  String[] rows={radarEnabled?"Standby / stop online radar":"Enable online radar",radarTerrain?"Weather composite":"Terrain elevation", "Range: "+RadarViewport.range(radarRangeIndex)+" NM","Tilt: "+String.format(Locale.US,"%+.1f°",radarTilt),radarBeam?"Terrain beam simulation ON":"Terrain beam simulation OFF","Refresh data",trafficEnabled?"Traffic overlay ON":"Traffic overlay OFF","Aircraft report list","Orientation: "+RadarOrientation.MODES[radarOrientationMode],"Data sources and limitations"};
   new AlertDialog.Builder(this).setTitle("DME radar").setItems(rows,(d,i)->{
    if(i==0){if(radarEnabled){radarEnabled=false;clearRadar();}else new AlertDialog.Builder(this).setTitle("Enable online radar?").setMessage("Uses GPS area requests to RainViewer for ground weather radar and Mapzen AWS elevation tiles for terrain elevation. Internet required. Not for flight navigation or terrain avoidance.").setPositiveButton("ENABLE",(x,w)->{radarEnabled=true;clearRadar();}).setNegativeButton("Cancel",null).show();}
-   else if(i==1){radarTerrain=!radarTerrain;clearRadar();}
-   else if(i==2){String[] labels=new String[RadarMath.RANGES.length];for(int j=0;j<labels.length;j++)labels[j]=RadarMath.RANGES[j]+" NM";new AlertDialog.Builder(this).setTitle("Radar range").setSingleChoiceItems(labels,radarRangeIndex,(x,j)->{radarRangeIndex=j;clearRadar();x.dismiss();}).setNegativeButton("Cancel",null).show();}
+   else if(i==1){setRadarLayer(!radarTerrain);}
+   else if(i==2){String[] labels=new String[RadarViewport.RANGES.length];for(int j=0;j<labels.length;j++)labels[j]=RadarViewport.RANGES[j]+" NM";new AlertDialog.Builder(this).setTitle("Radar range").setSingleChoiceItems(labels,radarRangeIndex,(x,j)->{setRadarRange(j);x.dismiss();}).setNegativeButton("Cancel",null).show();}
    else if(i==3)asiAdjust("Simulated antenna tilt (degrees)",radarTilt,-15,15,2,v->{radarTilt=v;saveRadar();face.invalidate();});
    else if(i==4){radarBeam=!radarBeam;saveRadar();face.invalidate();}
    else if(i==5){if(!radarEnabled){notice("Enable radar first");return;}clearRadar();notice("Refresh queued; requests are rate limited");}
@@ -145,15 +169,15 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  boolean radarTrackValid(){return freshDistanceFix()&&machSpeedReliable&&gs>=3&&Double.isFinite(machTrack);}
  void refreshRadar(long now){
   if(!active||page!=10||!radarEnabled||radarBusy||!freshDistanceFix())return;
-  int r=RadarMath.RANGES[radarRangeIndex];boolean terr=radarTerrain;
+  int viewRange=RadarViewport.range(radarRangeIndex),r=RadarViewport.coverage(viewRange);boolean terr=radarTerrain;
   double moved=radarFrame==null?Double.POSITIVE_INFINITY:DistanceMath.nm(machLat,machLon,radarFrame.lat,radarFrame.lon,0,0);
   long interval=radarFrame==null?30000:terr?300000:300000;
-  boolean needed=radarFrame==null||radarFrame.valid==0||radarFrame.range!=r||!Double.isFinite(moved)||moved>Math.max(.5,r*.04)||now-radarFrameReceived>interval;
-  if(!needed||radarLastRequest>0&&now-radarLastRequest<(radarFrame==null||radarFrame.valid==0?30000:60000))return;
+  boolean needed=radarFrame==null||radarFrame.valid==0||radarFrame.range!=r||!Double.isFinite(moved)||moved>RadarViewport.movedLimit(viewRange)||now-radarFrameReceived>interval;
+  if(!needed||radarLastRequest>0&&now-radarLastRequest<(radarFrame==null||radarFrame.valid==0||radarFrame.range!=r?30000:60000))return;
   radarLastRequest=now;radarBusy=true;radarStatus="FETCHING";final int token=radarToken;final double lat=machLat,lon=machLon;
   new Thread(()->{RadarData.Frame f=terr?RadarData.terrain(lat,lon,r):RadarData.weather(lat,lon,r);runOnUiThread(()->{
    radarBusy=false;if(isFinishing()||isDestroyed())return;
-   if(token==radarToken&&radarEnabled){if(f.valid>0||radarFrame==null){radarFrame=f;radarFrameReceived=SystemClock.elapsedRealtime();}radarStatus=f.valid>0?"":f.error;}
+   if(token==radarToken&&radarEnabled){if(f.valid>0||radarFrame==null){radarFrame=f;radarFrameReceived=SystemClock.elapsedRealtime();if(f.valid>0){if(terr)radarTerrainCache=f;else radarWeatherCache=f;}}radarStatus=f.valid>0?"":f.error;}
    face.invalidate();
   });},"DME Radar").start();
  }
@@ -1113,7 +1137,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  }
  Canvas c;Paint p=new Paint(3);float downX,downY; boolean editQ=false,turning=false,knobGesture=false,moved=false; long downTime; float maxMove; double angle0,rotation,baseQ; int white=Color.WHITE,cream=0xfff2dfa0,blue=0xff609ac0,orange=0xffff963d,gray=0xffa5b6c4;Face(){super(Main.this);}void color(int v){p.setColor(v);p.setStyle(Paint.Style.FILL);p.setShader(null);}void txt(String s,float x,float y,float z,int col,boolean bold){color(col);p.setTypeface(Typeface.create("sans-serif-condensed",bold?1:0));p.setTextSize(z);p.setTextAlign(Paint.Align.CENTER);c.drawText(s,x,y,p);}void line(float x,float y,float X,float Y,float w,int col){color(col);p.setStrokeWidth(w);c.drawLine(x,y,X,Y,p);}void rect(float x,float y,float X,float Y,float r,int col){color(col);c.drawRoundRect(x,y,X,Y,r,r,p);}void ring(float x,float y,float r,float w,int col){color(col);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(w);c.drawCircle(x,y,r,p);p.setStyle(Paint.Style.FILL);}void ticks(float x,float y,float r,int n,int col,boolean nums){for(int i=0;i<n;i++){double a=i*Math.PI*2/n;float s=(float)Math.sin(a),co=(float)Math.cos(a),len=i%(n/10)==0?15:7;line(x+s*(r-len),y-co*(r-len),x+s*r,y-co*r,i%(n/10)==0?3:1.5f,col);if(nums&&i%(n/10)==0)txt(""+(i/(n/10)),x+s*(r-30),y-co*(r-30)+7,23,col,false);}}String num(double a){return Double.isNaN(a)?"----":String.format(Locale.US,"%,.0f",a);}final AltitudeDrumMotion altitudeDrums=new AltitudeDrumMotion();long drumFrameT=0;double shownAlt=Double.NaN;long frameT=0;boolean priorGps=false;void resetAnimation(){shownAlt=Double.NaN;frameT=0;altitudeDrums.reset();drumFrameT=0;}double targetAltitude(){return useGps?(gpsT>0&&SystemClock.elapsedRealtime()-gpsT>=0&&SystemClock.elapsedRealtime()-gpsT<15000?gps:Double.NaN):alt;}double a(){return shownAlt;}void animateAltitude(){double target=targetAltitude();long now=SystemClock.elapsedRealtime();if(!Double.isFinite(target)||!Double.isFinite(shownAlt)||frameT==0||priorGps!=useGps){shownAlt=target;altitudeDrums.reset();drumFrameT=0;}else{double dt=Math.min(0.1,Math.max(0,(now-frameT)/1000.0));double difference=target-shownAlt;shownAlt=Math.abs(difference)<0.05?target:shownAlt+difference*(-Math.expm1(-dt/(editQ?0.10:0.24)));}frameT=now;priorGps=useGps;if(active&&Double.isFinite(target)&&Math.abs(target-shownAlt)>=0.05)postInvalidateOnAnimation();}String q(){return String.format(Locale.US,"%.1f",qnh);}String age(){return metT==0?status:Math.max(0,(System.currentTimeMillis()-metT)/60000)+" min ago";}
  boolean portraitCdu(){return page==7&&getHeight()>getWidth()*1.35;}
- protected void onDraw(Canvas cv){super.onDraw(cv);if(!needsHeadingSensor()&&headingSensor!=null)stopHeadingSensor();if(page<4)animateAltitude();c=cv;c.save();float panelHeight=portraitCdu()?770:480;float scale=Math.min(getWidth()/480f,getHeight()/panelHeight);c.translate((getWidth()-480*scale)/2,(getHeight()-panelHeight*scale)/2);c.scale(scale,scale);color(Color.BLACK);c.drawColor(Color.BLACK);color(0xff10161b);p.setShader(new RadialGradient(240,220,240,new int[]{0xff18242c,0xff050709},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,232,3,0xff3b454d);if(page==0)vintage();else if(page==1)modern();else if(page==3)tape();else if(page==4)asi();else if(page==5)drawAttitude();else if(page==6)drawDistance();else if(page==7)drawRoute();else if(page==8)drawTripPlot();else if(page==9)drawHsi();else if(page==10)drawRadar();else mechanical(false);if(!portraitCdu())for(int i=0;i<11;i++){color(i==page?orange:0xff56616c);c.drawCircle(170+i*14,page==0?462:page>=4?452:448,3,p);}c.restore();}
+ protected void onDraw(Canvas cv){super.onDraw(cv);if(!needsHeadingSensor()&&headingSensor!=null)stopHeadingSensor();if(page<4)animateAltitude();c=cv;c.save();float panelHeight=page==10?RadarPhonePanel.height(getWidth(),getHeight()):portraitCdu()?770:480;float scale=Math.min(getWidth()/480f,getHeight()/panelHeight);c.translate((getWidth()-480*scale)/2,(getHeight()-panelHeight*scale)/2);c.scale(scale,scale);color(Color.BLACK);c.drawColor(Color.BLACK);if(page==10){drawRadar(panelHeight);c.restore();return;}color(0xff10161b);p.setShader(new RadialGradient(240,220,240,new int[]{0xff18242c,0xff050709},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,232,3,0xff3b454d);if(page==0)vintage();else if(page==1)modern();else if(page==3)tape();else if(page==4)asi();else if(page==5)drawAttitude();else if(page==6)drawDistance();else if(page==7)drawRoute();else if(page==8)drawTripPlot();else if(page==9)drawHsi();else mechanical(false);if(!portraitCdu())for(int i=0;i<11;i++){color(i==page?orange:0xff56616c);c.drawCircle(170+i*14,page==0?462:page>=4?452:448,3,p);}c.restore();}
  void drawAttitude(){
   long now=SystemClock.elapsedRealtime();
   AttitudeMath.Reading live=attitude.reading(SystemClock.elapsedRealtimeNanos());
@@ -1138,22 +1162,23 @@ public class Main extends Activity implements SensorEventListener, LocationListe
   double nm=t==null?Double.NaN:distanceTo(t.lat,t.lon,now);
   routeDial.draw(c,route,nm,RoutePlan.bearing(machLat,machLon,t,gpsAccuracy,age),route.totalRemaining(machLat,machLon,gpsAccuracy,age),attitudeNight);
  }
- void drawRadar(){
+ void drawRadar(float panelHeight){
   long now=SystemClock.elapsedRealtime();refreshRadar(now);refreshTraffic(now);
-  int range=RadarMath.RANGES[radarRangeIndex];boolean fix=freshDistanceFix();updateHeadingSensor();double compassTrue=fix?HeadingMath.trueAngle(currentMagHeading(),magDeclination):Double.NaN;
+  int range=RadarViewport.range(radarRangeIndex);boolean fix=freshDistanceFix();updateHeadingSensor();double compassTrue=fix?HeadingMath.trueAngle(currentMagHeading(),magDeclination):Double.NaN;
   double hd=radarOrientation.update(radarOrientationMode,now,machTrack,radarTrackValid(),compassTrue);
   RadarData.Frame frame=radarFrame;String status=radarStatus;
   if(!radarEnabled){frame=null;status="STANDBY / TAP TO ENABLE";}
   else if(!fix){frame=null;status="NO FRESH GPS";}
   else if(frame!=null&&frame.valid>0){
    double moved=DistanceMath.nm(machLat,machLon,frame.lat,frame.lon,0,0);
-   if(!Double.isFinite(moved)||moved>Math.max(.5,range*.05)){frame=null;status="POSITION CHANGED / WAIT";}
+   if(!Double.isFinite(moved)||moved>Math.max(range,frame.range*.65)){frame=null;status="POSITION CHANGED / WAIT";}
    else if(!radarTerrain&&(System.currentTimeMillis()-frame.dataTime>30*60000L||System.currentTimeMillis()<frame.dataTime-60000L)){frame=null;status="STALE WX / WAIT";}
-   else if(radarBusy)status="UPDATING SNAPSHOT";else if(status.isEmpty())status=radarTerrain?"REAL ELEVATION / SNAPSHOT":"SNAPSHOT / GREY = UNKNOWN";
+   else if(radarBusy)status="UPDATING SNAPSHOT";else if(frame.range!=RadarViewport.coverage(range))status="CACHED ZOOM • REFRESH QUEUED";else if(status.isEmpty()||status.equals("LAYER CHANGED")||status.equals("RANGE CHANGED"))status=radarTerrain?"REAL ELEVATION / SNAPSHOT":"SNAPSHOT / GREY = UNKNOWN";
   }else if(radarBusy)status="FETCHING DATA";else if(status.isEmpty())status="WAITING FOR DATA";
   SharedTarget t=dmeTarget();double bearing=frame==null||t==null?Double.NaN:HeadingMath.bearing(machLat,machLon,t.lat,t.lon,gpsAccuracy,now-gpsT),distance=frame==null||t==null?Double.NaN:t.distance(machLat,machLon,gpsAccuracy,now-gpsT);
-  long wall=System.currentTimeMillis();ArrayList<RadarDial.Contact> contacts=trafficContacts(wall,fix,range);
-  radarDial.draw(c,frame,radarTerrain,range,hd,radarOrientation.label,radarTilt,fix&&observerMslAcc<=100?observerMsl:Double.NaN,radarBeam,now,radarEnabled,radarBusy,status,bearing,distance,contacts,trafficLabel(wall,fix,range,contacts.size()));
+  long wall=System.currentTimeMillis();int coverage=RadarViewport.coverage(range);ArrayList<RadarDial.Contact> contacts=trafficContacts(wall,fix,coverage);
+  if(!radarTerrain&&frame!=null&&frame.valid>0)status+=" • WX "+Math.max(0,(wall-frame.dataTime)/60000)+"m";
+  radarPhonePanel.draw(c,panelHeight,frame,radarTerrain,range,radarPan,hd,radarOrientation.label,radarTilt,fix&&observerMslAcc<=100?observerMsl:Double.NaN,radarBeam,now,radarEnabled,fix,status,machLat,machLon,bearing,distance,contacts,trafficLabel(wall,fix,coverage,contacts.size()),trafficEnabled,radarOrientationMode);
   if(active&&radarEnabled)postInvalidateDelayed(65);
  }
  void drawHsi(){
@@ -1236,7 +1261,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  boolean qHit(float x,float y){return knobHit(x,y)||(page==0&&y>=230&&y<=310)||(page==1&&x<125&&y>200&&y<320)||(page==2&&y>310)||(page==3&&y>390);}
  void toggleEdit(){cancelNearest();if(editQ){editQ=false;save();invalidate();}else{editQ=true;auto=false;std=false;save();invalidate();}}
  public boolean onTouchEvent(MotionEvent e){
- float panelHeight=portraitCdu()?770:480;float s=Math.min(getWidth()/480f,getHeight()/panelHeight);if(s<=0)return false;
+ float panelHeight=page==10?RadarPhonePanel.height(getWidth(),getHeight()):portraitCdu()?770:480;float s=Math.min(getWidth()/480f,getHeight()/panelHeight);if(s<=0)return false;
  float x=(e.getX()-(getWidth()-480*s)/2)/s,y=(e.getY()-(getHeight()-panelHeight*s)/2)/s;int action=e.getActionMasked();
  if(action==MotionEvent.ACTION_DOWN&&page==9&&(HsiDial.knobHit(x,y)||hsiEdit)){
   hsiGesture=true;hsiControlDown=HsiDial.knobHit(x,y);hsiTurning=hsiEdit&&!hsiControlDown;downX=x;downY=y;downTime=SystemClock.elapsedRealtime();maxMove=0;
@@ -1262,7 +1287,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  if(editQ&&turning){double radius=knobGesture?Math.hypot(x-65,y-344):Math.hypot(x-240,y-(page==0?169:240));if(radius<(knobGesture?7:45)){turning=false;return true;}double a=knobGesture?Math.atan2(x-65,-(y-344)):angle(x,y);double delta=Math.atan2(Math.sin(a-angle0),Math.cos(a-angle0));angle0=a;rotation+=delta;if(moved){double next=Math.max(850,Math.min(1100,Math.round((baseQ+Math.toDegrees(rotation)/36.0)*10)/10.0));if(next!=qnh)manual(next);}}return true;}
  if(action==MotionEvent.ACTION_CANCEL){turning=false;return true;}
  if(action==MotionEvent.ACTION_UP){turning=false;float dx=x-downX,dy=y-downY;boolean tap=maxMove<=8&&Math.hypot(dx,dy)<=12;
- if(page==10){if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}if(tap)radarOptions();return true;}
+ if(page==10){if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}if(tap){int hit=RadarPhonePanel.hit(x,y,panelHeight);if(hit==RadarPhonePanel.hit(downX,downY,panelHeight))radarTap(hit);}return true;}
  if(page==9){if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}if(tap){if(HsiDial.headingHit(x,y))chooseHeadingMode();else trackOptions();}return true;}
  if(page==8){
   if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
