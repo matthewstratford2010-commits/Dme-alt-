@@ -101,7 +101,7 @@ public final class AirspeedDial {
         if(over)text("DISPLAY LIMIT",240,395,15,amber,false);
         else if(Double.isFinite(knots)&&knots>400)text("OFF SCALE",240,395,15,amber,false);
         for(double b:bugs)bug(b);
-        if(!referenceLabel.isEmpty())text(referenceLabel,240,416,13,amber,false);
+        if(!referenceLabel.isEmpty())text(referenceLabel,240,269,13,amber,false);
         text("DME",240,437,13,blue,false);
     }
 }
