@@ -24,6 +24,7 @@ public final class RoutePlan {
  public void origin(Point p){origin=p;departureRunway=sid=routeText="";active=-1;}
  public void destination(Point p){destination=p;arrivalRunway=star=routeText="";active=-1;}
  public boolean add(Point p){if(p==null||via.size()>=MAX_VIA)return false;via.add(p);routeText="";active=-1;return true;}
+ public boolean insert(int index,Point p){if(p==null||index<0||index>via.size()||via.size()>=MAX_VIA)return false;via.add(index,p);routeText="";active=-1;return true;}
  public boolean addAll(List<Point> points){if(points==null||points.isEmpty()||via.size()+points.size()>MAX_VIA||points.contains(null))return false;via.addAll(points);routeText="";active=-1;return true;}
  public static List<Point> parseVia(String content){
   ArrayList<Point> out=new ArrayList<>();for(String line:content.split("\\r?\\n")){

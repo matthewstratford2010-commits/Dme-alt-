@@ -1,5 +1,5 @@
 package com.dme.aviation.phone;
-import com.dme.aviation.instrument.HeadingMath;import com.dme.aviation.instrument.CourseTurn;import com.dme.aviation.instrument.SharedTarget;import com.dme.aviation.instrument.TrackObservation;import com.dme.aviation.instrument.HsiDial;import com.dme.aviation.instrument.TripLog;import com.dme.aviation.instrument.TripStore;import com.dme.aviation.instrument.TripRecorderService;import com.dme.aviation.instrument.TripPlotDial;import com.dme.aviation.instrument.GnssQuality;import com.dme.aviation.instrument.RoutePlan;import com.dme.aviation.instrument.RoutePresets;import com.dme.aviation.instrument.RouteString;import com.dme.aviation.instrument.RouteDial;import com.dme.aviation.instrument.WaypointBook;import com.dme.aviation.instrument.VorLookup;import com.dme.aviation.instrument.DistanceMath;import com.dme.aviation.instrument.DistanceDial;import com.dme.aviation.instrument.RunwayObservation;import com.dme.aviation.instrument.AttitudeMath;import com.dme.aviation.instrument.AttitudeDial;
+import com.dme.aviation.instrument.CduPanel;import com.dme.aviation.instrument.HeadingMath;import com.dme.aviation.instrument.CourseTurn;import com.dme.aviation.instrument.SharedTarget;import com.dme.aviation.instrument.TrackObservation;import com.dme.aviation.instrument.HsiDial;import com.dme.aviation.instrument.TripLog;import com.dme.aviation.instrument.TripStore;import com.dme.aviation.instrument.TripRecorderService;import com.dme.aviation.instrument.TripPlotDial;import com.dme.aviation.instrument.GnssQuality;import com.dme.aviation.instrument.RoutePlan;import com.dme.aviation.instrument.RoutePresets;import com.dme.aviation.instrument.RouteString;import com.dme.aviation.instrument.RouteDial;import com.dme.aviation.instrument.WaypointBook;import com.dme.aviation.instrument.VorLookup;import com.dme.aviation.instrument.DistanceMath;import com.dme.aviation.instrument.DistanceDial;import com.dme.aviation.instrument.RunwayObservation;import com.dme.aviation.instrument.AttitudeMath;import com.dme.aviation.instrument.AttitudeDial;
 import com.dme.aviation.instrument.AltitudeDrumMotion;import com.dme.aviation.instrument.MetarLookup;
 import com.dme.aviation.instrument.MachMath;import com.dme.aviation.instrument.WindsAloft;
 import com.dme.aviation.instrument.AirspeedMath;import com.dme.aviation.instrument.AirspeedDial;
@@ -390,6 +390,127 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  final RoutePlan route=new RoutePlan();
  final RouteDial routeDial=new RouteDial();
  String routeScratch="";
+ final CduPanel cduPanel=new CduPanel();
+ String cduPage="INIT",cduFlight="";
+ int cduLegPage=0,cduBrightness=1;
+ double cduAltitude=Double.NaN;
+ boolean cduResolving=false;
+ String cduName(RoutePlan.Point p){return p==null?"----":p.name;}
+ String cduN(double x){return Double.isFinite(x)?String.format(Locale.US,"%.0f",x):"---";}
+ String cduTime(double distance,double speed){double m=CduPanel.etaMinutes(distance,speed);if(!Double.isFinite(m)||m>5999)return "--:--";long n=Math.round(m);return String.format(Locale.US,"%02d:%02d",n/60,n%60);}
+ CduPanel.Screen cduScreen(){
+  long now=SystemClock.elapsedRealtime(),age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
+  RoutePlan.Point t=route.target();double nm=t==null?Double.NaN:distanceTo(t.lat,t.lon,now),remaining=route.totalRemaining(machLat,machLon,gpsAccuracy,age),speed=speedValid()?gs:Double.NaN;
+  String active=route.target()!=null?"ACT":route.ready()?"READY":"EDIT";
+  CduPanel.Screen s=new CduPanel.Screen(active+" / "+cduPage);s.status=cduResolving?"LOOKING UP IDENTIFIER":route.ready()&&route.target()==null?"ROUTE READY - PRESS EXEC":"GPS OBSERVATION ONLY";
+  switch(cduPage){
+   case "INIT":
+    s.row(0,"< ORIGIN / "+cduName(route.origin()),"ORIGIN","DEST / "+cduName(route.destination())+" >","DEST");
+    s.row(1,"< ROUTE SETUP","RTE","PRESET ROUTES >","PRESETS");
+    s.row(2,"< GPS STATUS","GPS","ROUTE IMPORT >","IMPORT");
+    s.row(3,"< FLT "+(cduFlight.isEmpty()?"----":cduFlight),"FLIGHT","REF ALT >","ALT");
+    s.row(4,"< METAR / QNH","ARRIVAL","LEGS >","LEGS");
+    s.row(5,"< MENU","MENU","PROGRESS >","PROG");break;
+   case "RTE":
+    s.row(0,"< ORG "+cduName(route.origin()),"ORIGIN","DST "+cduName(route.destination())+" >","DEST");
+    s.row(1,"< ADD FIX","ADD","PASTE ROUTE >","IMPORT");
+    s.row(2,"< PRESET ROUTE","PRESETS","VIA "+route.via().size()+"","");
+    s.row(3,"< VIEW LEGS","LEGS","DEP / ARR >","DEP ARR");
+    s.row(4,"< ROUTE OPTIONS","OPTIONS","CLEAR ROUTE >","CLEAR");
+    s.row(5,"< INIT","INIT","PROGRESS >","PROG");break;
+   case "LEGS":
+    List<RoutePlan.Point> ls=route.legs();cduLegPage=CduPanel.pageIndex(cduLegPage,ls.size());
+    s.title=active+" LEGS "+(cduLegPage+1)+"/"+CduPanel.pageCount(ls.size());
+    for(int i=0;i<5;i++){int j=cduLegPage*5+i;if(j<ls.size()){RoutePlan.Point pt=ls.get(j);s.row(i,(j==route.activeIndex()?"▶ ":"< ")+pt.name,"LEG"+j,pt.airway+(j<route.via().size()?" / DEL >":""),j<route.via().size()?"REMOVE"+j:"");}}
+    s.row(5,"< ADD FIX","ADD","NEXT TARGET >","ADVANCE");if(!routeScratch.trim().isEmpty())s.status="SELECT LEG TO INSERT FIX";break;
+   case "DEP ARR":
+    s.row(0,"DEPART "+cduName(route.origin()),"","ARRIVE "+cduName(route.destination()),"");
+    s.row(1,"< RWY "+(route.departureRunway.isEmpty()?"----":route.departureRunway),"DEP_RWY","ARR RWY >","ARRIVAL");
+    s.row(2,"< SID "+(route.sid.isEmpty()?"----":route.sid),"SID","STAR "+(route.star.isEmpty()?"----":route.star)+" >","STAR");
+    s.row(3,"< DEP METAR","DEP_WX","ARR METAR >","ARR_WX");s.row(4,"< ARRIVAL OPTIONS","ARRIVAL","RTE >","RTE");
+    s.status="PROCEDURE LABELS / NOT VALIDATED";break;
+   case "PROG":
+    s.row(0,"TO "+cduName(t),"",cduN(nm)+" NM","");
+    s.row(1,"DEST "+cduName(route.destination()),"",cduN(remaining)+" NM","");
+    s.row(2,"GPS GS "+cduN(speed),"","LEG ETE "+cduTime(nm,speed),"");
+    s.row(3,"TRUE "+cduN(RoutePlan.bearing(machLat,machLon,t,gpsAccuracy,age))+" DEG","","DEST ETE "+cduTime(remaining,speed),"");
+    s.row(4,"< GPS STATUS","GPS","NEXT LEG >","ADVANCE");
+    s.row(5,"< LEGS","LEGS","RTE >","RTE");s.status="ETE AT CURRENT GROUND SPEED";break;
+   case "FIX":
+    s.row(0,"< FIND / ADD FIX","ADD","GPS FIX >","MARK");
+    s.row(1,"< SAVED FIXES","SAVED","ARCHIVE >","ARCHIVE");
+    s.row(2,"< HOME UK","HOME","CZ HOME >","CZ");
+    s.row(3,"< CURRENT GPS","GPSADD","IMPORT POINTS >","POINTS");
+    s.row(5,"< LEGS","LEGS","RTE >","RTE");break;
+   case "CLB":case "CRZ":case "DES":
+    double a=age>=0&&age<=5000&&Double.isFinite(machHeight)?machHeight*3.280839895:Double.NaN;
+    s.row(0,"GPS ALT "+cduN(a),"","GS "+cduN(speed)+" KT","");
+    s.row(1,"< REF ALT "+cduN(cduAltitude),"ALT","DELTA "+cduN(Double.isFinite(a)?cduAltitude-a:Double.NaN)+" FT","");
+    s.row(2,"GPS ETE "+cduTime(remaining,speed),"","ROUTE "+cduN(remaining)+" NM","");
+    s.row(3,"< CLB","CLB","CRZ >","CRZ");s.row(4,"< DES","DES","PROG >","PROG");
+    s.status="REFERENCE ONLY / NO VNAV OR THRUST";break;
+   default:
+    s.row(0,"< INIT","INIT","RTE >","RTE");s.row(1,"< LEGS","LEGS","DEP ARR >","DEP ARR");s.row(2,"< FIX","FIX","PROG >","PROG");
+    s.row(3,"< CLB","CLB","CRZ >","CRZ");s.row(4,"< DES","DES","ROUTE OPTIONS >","OPTIONS");
+    s.row(5,"< GPS STATUS","GPS",routeAutoNext?"AUTO NEXT ON":"AUTO NEXT OFF","HOLD");break;
+  }return s;
+ }
+ void cduPage(String key){cduPage=key;if(key.equals("LEGS"))cduLegPage=route.activeIndex()<0?0:route.activeIndex()/5;face.invalidate();}
+ void cduPoint(boolean airport,PointAction result){
+  String input=routeScratch.trim().toUpperCase(Locale.US);
+  if(input.isEmpty()){routeLookup(airport,result);return;}
+  if(!input.matches(airport?"[A-Z]{4}":"[A-Z0-9]{2,8}")){notice("Enter one "+(airport?"ICAO airport":"fix identifier")+" in scratchpad");return;}
+  if(cduResolving)return;cduResolving=true;face.invalidate();ArrayList<RoutePlan.Point> custom=new ArrayList<>(routeFixCatalog);
+  new Thread(()->{RoutePlan.Point p=resolveRoutePoint(input,airport,custom);runOnUiThread(()->{
+   cduResolving=false;if(isFinishing()||isDestroyed()||page!=7)return;face.invalidate();
+   if(p==null){notice("Unknown or ambiguous identifier");routeCoordinate(input,airport,q->{result.take(q);if(routeScratch.trim().equalsIgnoreCase(input))routeScratch="";face.invalidate();});}
+   else{result.take(p);if(routeScratch.trim().equalsIgnoreCase(input))routeScratch="";face.invalidate();}
+  });},"CDU lookup").start();
+ }
+ void cduTextField(String key){
+  String input=routeScratch.trim().toUpperCase(Locale.US);
+  if(input.isEmpty()){notice("Type the reference in the scratchpad, then press the line key");return;}
+  if(key.equals("FLIGHT")){if(!input.matches("[A-Z0-9]{1,8}")){notice("Enter flight identifier");return;}cduFlight=input;getPreferences(0).edit().putString("cduFlight",input).apply();}
+  else if(key.equals("ALT")){try{double val=Double.parseDouble(input);if(!Double.isFinite(val)||val<-2000||val>45000)throw new IllegalArgumentException();cduAltitude=val;getPreferences(0).edit().putFloat("cduAltitude",(float)val).apply();}catch(Exception e){notice("Enter reference altitude in feet");return;}}
+  else {if(!input.matches(key.equals("DEP_RWY")?"(0[1-9]|[12][0-9]|3[0-6])[LRC]?":"[A-Z0-9]{1,10}")){notice("Invalid reference label");return;}if(key.equals("DEP_RWY"))route.departureRunway=input;else if(key.equals("SID"))route.sid=input;else route.star=input;saveRoute();}
+  routeScratch="";face.invalidate();
+ }
+ void cduAction(String key){
+  if(key.isEmpty())return;
+  if(Arrays.asList(CduPanel.PAGES).contains(key)){cduPage(key);return;}
+  if(key.equals("ORIGIN")||key.equals("DEST")){cduPoint(true,p->{if(key.equals("ORIGIN"))route.origin(p);else route.destination(p);routeEditDone();});}
+  else if(key.equals("ADD"))cduPoint(false,this::addRoutePoint);
+  else if(key.equals("IMPORT"))routeImportString();
+  else if(key.equals("PRESETS"))routePresets();
+  else if(key.equals("OPTIONS"))routeOptions();
+  else if(key.equals("CLEAR"))new AlertDialog.Builder(this).setTitle("Clear current route?").setPositiveButton("CLEAR",(d,w)->{route.clear();routeEditDone();}).setNegativeButton("Cancel",null).show();
+  else if(key.equals("ARRIVAL"))routeArrival();
+  else if(key.equals("DEP_WX")||key.equals("ARR_WX")){RoutePlan.Point p=key.equals("DEP_WX")?route.origin():route.destination();if(p==null){notice("Set airport first");return;}new AlertDialog.Builder(this).setTitle("METAR "+p.name).setMessage("Select station for weather and auto QNH?").setPositiveButton("SELECT",(d,w)->{cancelNearest();airport=p.name;metT=0;temp=cloud=wind=vis="--";raw="No METAR";save();fetch();}).setNegativeButton("Cancel",null).show();}
+  else if(key.equals("GPS"))satelliteDetails();
+  else if(key.equals("GPSADD")){if(freshDistanceFix())addRoutePoint(new RoutePlan.Point("GPS FIX",machLat,machLon));else notice("Wait for fresh GPS");}
+  else if(key.equals("MARK"))markFix();else if(key.equals("SAVED"))savedFixes(false);else if(key.equals("ARCHIVE"))savedFixes(true);
+  else if(key.equals("HOME")||key.equals("CZ")){int i=key.equals("HOME")?0:1;addRoutePoint(new RoutePlan.Point(waypointLabels[i],waypointLat[i],waypointLon[i]));}
+  else if(key.equals("POINTS"))routeImportPoints();
+  else if(key.equals("EXEC")){executeRoute();if(route.target()!=null)cduPage("LEGS");}
+  else if(key.equals("ADVANCE")){nextRouteLeg();cduPage("LEGS");}
+  else if(key.equals("HOLD")){routeAutoNext=!routeAutoNext;routeProximity.reset();saveRoute();notice(routeAutoNext?"GPS auto sequencing ON":"GPS auto sequencing held");}
+  else if(key.equals("BRT")){cduBrightness=(cduBrightness+1)%3;getPreferences(0).edit().putInt("cduBrightness",cduBrightness).apply();}
+  else if(key.equals("PREV")||key.equals("NEXT")){int inc=key.equals("NEXT")?1:-1;if(cduPage.equals("LEGS"))cduLegPage=CduPanel.pageIndex(cduLegPage+inc,route.legs().size());else {int at=Arrays.asList(CduPanel.PAGES).indexOf(cduPage);cduPage(CduPanel.PAGES[Math.floorMod(at+inc,CduPanel.PAGES.length)]);}}
+  else if(key.equals("DEP_RWY")||key.equals("SID")||key.equals("STAR")||key.equals("ALT")||key.equals("FLIGHT"))cduTextField(key);
+  else if(key.startsWith("LEG")&&key.length()>3){int i=Integer.parseInt(key.substring(3));List<RoutePlan.Point> legs=route.legs();if(i<legs.size()&&!routeScratch.trim().isEmpty()){cduPoint(false,p->{if(route.insert(i,p))routeEditDone();else notice("Unable to insert waypoint");});}else if(i<legs.size())new AlertDialog.Builder(this).setTitle("Activate "+legs.get(i).name+"?").setMessage("GPS observation target").setPositiveButton("SELECT",(d,w)->{if(!route.select(i)){notice("Set origin and destination first");return;}autoHsi();routeProximity.reset();distanceMode=6;runwayObserver=false;attitudeDemo=false;attitudeIls=true;saveRoute();save();}).setNegativeButton("Cancel",null).show();}
+  else if(key.startsWith("REMOVE")){int i=Integer.parseInt(key.substring(6));List<RoutePlan.Point> v=route.via();if(i<v.size())new AlertDialog.Builder(this).setTitle("Remove "+v.get(i).name+"?").setPositiveButton("REMOVE",(d,w)->{route.remove(i);routeEditDone();}).setNegativeButton("Cancel",null).show();}
+  face.invalidate();
+ }
+ void cduTap(String key){
+  if(key.matches("[LR][0-5]")){CduPanel.Screen s=cduScreen();int i=key.charAt(1)-'0';cduAction(key.charAt(0)=='L'?s.la[i]:s.ra[i]);return;}
+  if(key.equals("CLR"))routeScratch="";
+  else if(key.equals("DEL")){if(!routeScratch.isEmpty())routeScratch=routeScratch.substring(0,routeScratch.length()-1);}
+  else if(key.equals("+/-")){if(routeScratch.startsWith("-"))routeScratch=routeScratch.substring(1);else if(routeScratch.length()<600)routeScratch="-"+routeScratch;}
+  else if(key.equals("SP")||key.matches("[A-Z0-9./]")){if(routeScratch.length()<600)routeScratch+=key.equals("SP")?" ":key;}
+  else cduAction(key);
+  face.invalidate();
+ }
+
  final RoutePlan.Proximity routeProximity=new RoutePlan.Proximity();
  boolean routeAutoNext=false;
  final ArrayList<RoutePlan.Point> routeFixCatalog=new ArrayList<>();
@@ -397,7 +518,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  RoutePlan.Point readRoutePoint(JSONObject j)throws JSONException{return new RoutePlan.Point(j.getString("name"),j.getDouble("lat"),j.getDouble("lon"),j.optString("via","DCT"));}
  void copyRoute(RoutePlan from){route.clear();route.origin(from.origin());route.destination(from.destination());if(!from.via().isEmpty())route.addAll(from.via());route.departureRunway=from.departureRunway;route.arrivalRunway=from.arrivalRunway;route.sid=from.sid;route.star=from.star;route.routeText=from.routeText;if(from.activeIndex()>=0)route.select(from.activeIndex());}
  void loadRoute(android.content.SharedPreferences prefs){
-  try{routeAutoNext=prefs.getBoolean("routeAutoNext",false);JSONObject j=new JSONObject(prefs.getString("fmcRoute","{}"));if(j.has("origin"))route.origin(readRoutePoint(j.getJSONObject("origin")));if(j.has("destination"))route.destination(readRoutePoint(j.getJSONObject("destination")));
+  try{routeAutoNext=prefs.getBoolean("routeAutoNext",false);cduBrightness=Math.max(0,Math.min(2,prefs.getInt("cduBrightness",1)));cduAltitude=prefs.getFloat("cduAltitude",Float.NaN);cduFlight=prefs.getString("cduFlight","");JSONObject j=new JSONObject(prefs.getString("fmcRoute","{}"));if(j.has("origin"))route.origin(readRoutePoint(j.getJSONObject("origin")));if(j.has("destination"))route.destination(readRoutePoint(j.getJSONObject("destination")));
    JSONArray a=j.optJSONArray("via");if(a!=null)for(int i=0;i<a.length();i++)route.add(readRoutePoint(a.getJSONObject(i)));
    route.departureRunway=j.optString("departureRunway");route.arrivalRunway=j.optString("arrivalRunway");route.sid=j.optString("sid");route.star=j.optString("star");route.routeText=j.optString("routeText");route.select(j.optInt("active",-1));
    JSONArray catalog=j.optJSONArray("catalog");if(catalog!=null)for(int i=0;i<catalog.length()&&i<500;i++)routeFixCatalog.add(readRoutePoint(catalog.getJSONObject(i)));
@@ -468,11 +589,20 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  void routePresets(){
   new AlertDialog.Builder(this).setTitle("Load observation route").setMessage("Historical or supplied routes, not validated current routes. Replaces current route.").setPositiveButton("CHOOSE",(d,w)->new AlertDialog.Builder(this).setItems(new String[]{"LKMT → EGSS (historical abbreviated)","LKPR → EGSS (historical)","EGSS → LKMT (your route string)"},(x,i)->{if(i==2)RoutePresets.loadReturn(route);else RoutePresets.load(route,i==0);routeEditDone();}).show()).setNegativeButton("Cancel",null).show();
  }
+ void compactProgress(boolean phase){
+  long now=SystemClock.elapsedRealtime(),age=gpsT<=0?Long.MAX_VALUE:now-gpsT;RoutePlan.Point target=route.target();double nm=target==null?Double.NaN:distanceTo(target.lat,target.lon,now),left=route.totalRemaining(machLat,machLon,gpsAccuracy,age),speed=speedValid()?gs:Double.NaN;
+  String m=String.format(Locale.US,"GPS ground speed: %s kt\nCurrent target: %s\nDistance: %s NM\nRoute remaining: %s NM\nETE to target: %s\nETE to destination: %s",compactNum(speed),target==null?"----":target.name,compactNum(nm),compactNum(left),compactEta(nm,speed),compactEta(left,speed));
+  if(phase)m=String.format(Locale.US,"GPS altitude: %s ft\n",compactNum(age>=0&&age<=5000?machHeight*3.280839895:Double.NaN))+m;
+  new AlertDialog.Builder(this).setTitle(phase?"GPS phase reference":"Route progress").setMessage(m+"\n\nObservation only; no VNAV or flight control.").setPositiveButton("OK",null).show();
+ }
+ String compactNum(double n){return Double.isFinite(n)?String.format(Locale.US,"%.1f",n):"---";}
+ String compactEta(double nm,double kt){double m=Double.isFinite(nm)&&Double.isFinite(kt)&&kt>=5?60*nm/kt:Double.NaN;if(!Double.isFinite(m)||m>5999)return "--:--";long n=Math.round(m);return String.format(Locale.US,"%02d:%02d",n/60,n%60);}
  void routeOptions(){
-  new AlertDialog.Builder(this).setTitle("Flight computer / ROUTE").setItems(new String[]{"Set origin airport","Set destination airport","Add waypoint / airway","Import route string","Load preset route","View / edit legs","Show route string",routeAutoNext?"GPS auto next: ON":"GPS auto next: OFF","Clear route"},(d,i)->{
+  new AlertDialog.Builder(this).setTitle("Flight computer / ROUTE").setItems(new String[]{"Set origin airport","Set destination airport","Add waypoint / airway","Import route string","Load preset route","View / edit legs","Show route string",routeAutoNext?"GPS auto next: ON":"GPS auto next: OFF","Clear route", "GPS progress / ETE","GPS altitude / phase reference"},(d,i)->{
    if(i==0||i==1)routeLookup(true,p->{if(i==0)route.origin(p);else route.destination(p);routeEditDone();});
    else if(i==2)routeAddMenu();else if(i==3)routeImportString();else if(i==4)routePresets();else if(i==5)routeLegs();else if(i==6)new AlertDialog.Builder(this).setTitle("Route text / reference only").setMessage(route.routeText.isEmpty()?"Imported text not available for edited route. See LEGS.":route.routeText).setPositiveButton("OK",null).show();
    else if(i==7){routeAutoNext=!routeAutoNext;routeProximity.reset();saveRoute();notice(routeAutoNext?"Auto next enabled: observation within 0.6 NM only":"Manual leg sequencing");}
+   else if(i==9)compactProgress(false);else if(i==10)compactProgress(true);
    else new AlertDialog.Builder(this).setTitle("Clear current route?").setMessage("Stored GPS fixes and imported fix catalogue remain.").setPositiveButton("CLEAR",(x,w)->{route.clear();routeEditDone();}).setNegativeButton("Cancel",null).show();
   }).setNegativeButton("Close",null).show();
  }
@@ -885,7 +1015,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  }
  Canvas c;Paint p=new Paint(3);float downX,downY; boolean editQ=false,turning=false,knobGesture=false,moved=false; long downTime; float maxMove; double angle0,rotation,baseQ; int white=Color.WHITE,cream=0xfff2dfa0,blue=0xff609ac0,orange=0xffff963d,gray=0xffa5b6c4;Face(){super(Main.this);}void color(int v){p.setColor(v);p.setStyle(Paint.Style.FILL);p.setShader(null);}void txt(String s,float x,float y,float z,int col,boolean bold){color(col);p.setTypeface(Typeface.create("sans-serif-condensed",bold?1:0));p.setTextSize(z);p.setTextAlign(Paint.Align.CENTER);c.drawText(s,x,y,p);}void line(float x,float y,float X,float Y,float w,int col){color(col);p.setStrokeWidth(w);c.drawLine(x,y,X,Y,p);}void rect(float x,float y,float X,float Y,float r,int col){color(col);c.drawRoundRect(x,y,X,Y,r,r,p);}void ring(float x,float y,float r,float w,int col){color(col);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(w);c.drawCircle(x,y,r,p);p.setStyle(Paint.Style.FILL);}void ticks(float x,float y,float r,int n,int col,boolean nums){for(int i=0;i<n;i++){double a=i*Math.PI*2/n;float s=(float)Math.sin(a),co=(float)Math.cos(a),len=i%(n/10)==0?15:7;line(x+s*(r-len),y-co*(r-len),x+s*r,y-co*r,i%(n/10)==0?3:1.5f,col);if(nums&&i%(n/10)==0)txt(""+(i/(n/10)),x+s*(r-30),y-co*(r-30)+7,23,col,false);}}String num(double a){return Double.isNaN(a)?"----":String.format(Locale.US,"%,.0f",a);}final AltitudeDrumMotion altitudeDrums=new AltitudeDrumMotion();long drumFrameT=0;double shownAlt=Double.NaN;long frameT=0;boolean priorGps=false;void resetAnimation(){shownAlt=Double.NaN;frameT=0;altitudeDrums.reset();drumFrameT=0;}double targetAltitude(){return useGps?(gpsT>0&&SystemClock.elapsedRealtime()-gpsT>=0&&SystemClock.elapsedRealtime()-gpsT<15000?gps:Double.NaN):alt;}double a(){return shownAlt;}void animateAltitude(){double target=targetAltitude();long now=SystemClock.elapsedRealtime();if(!Double.isFinite(target)||!Double.isFinite(shownAlt)||frameT==0||priorGps!=useGps){shownAlt=target;altitudeDrums.reset();drumFrameT=0;}else{double dt=Math.min(0.1,Math.max(0,(now-frameT)/1000.0));double difference=target-shownAlt;shownAlt=Math.abs(difference)<0.05?target:shownAlt+difference*(-Math.expm1(-dt/(editQ?0.10:0.24)));}frameT=now;priorGps=useGps;if(active&&Double.isFinite(target)&&Math.abs(target-shownAlt)>=0.05)postInvalidateOnAnimation();}String q(){return String.format(Locale.US,"%.1f",qnh);}String age(){return metT==0?status:Math.max(0,(System.currentTimeMillis()-metT)/60000)+" min ago";}
  boolean portraitCdu(){return page==7&&getHeight()>getWidth()*1.35;}
- protected void onDraw(Canvas cv){super.onDraw(cv);if(page!=9&&headingSensor!=null)stopHeadingSensor();if(page<4)animateAltitude();c=cv;c.save();float panelHeight=portraitCdu()?770:480;float scale=Math.min(getWidth()/480f,getHeight()/panelHeight);c.translate((getWidth()-480*scale)/2,(getHeight()-panelHeight*scale)/2);c.scale(scale,scale);color(Color.BLACK);c.drawColor(Color.BLACK);color(0xff10161b);p.setShader(new RadialGradient(240,220,240,new int[]{0xff18242c,0xff050709},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,232,3,0xff3b454d);if(page==0)vintage();else if(page==1)modern();else if(page==3)tape();else if(page==4)asi();else if(page==5)drawAttitude();else if(page==6)drawDistance();else if(page==7)drawRoute();else if(page==8)drawTripPlot();else if(page==9)drawHsi();else mechanical(false);if(portraitCdu())routeDial.drawKeyboard(c,routeScratch);for(int i=0;i<10;i++){color(i==page?orange:0xff56616c);c.drawCircle(177+i*14,page==0?462:page>=4?452:448,3,p);}c.restore();}
+ protected void onDraw(Canvas cv){super.onDraw(cv);if(page!=9&&headingSensor!=null)stopHeadingSensor();if(page<4)animateAltitude();c=cv;c.save();float panelHeight=portraitCdu()?770:480;float scale=Math.min(getWidth()/480f,getHeight()/panelHeight);c.translate((getWidth()-480*scale)/2,(getHeight()-panelHeight*scale)/2);c.scale(scale,scale);color(Color.BLACK);c.drawColor(Color.BLACK);color(0xff10161b);p.setShader(new RadialGradient(240,220,240,new int[]{0xff18242c,0xff050709},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,232,3,0xff3b454d);if(page==0)vintage();else if(page==1)modern();else if(page==3)tape();else if(page==4)asi();else if(page==5)drawAttitude();else if(page==6)drawDistance();else if(page==7)drawRoute();else if(page==8)drawTripPlot();else if(page==9)drawHsi();else mechanical(false);if(!portraitCdu())for(int i=0;i<10;i++){color(i==page?orange:0xff56616c);c.drawCircle(177+i*14,page==0?462:page>=4?452:448,3,p);}c.restore();}
  void drawAttitude(){
   long now=SystemClock.elapsedRealtime();
   AttitudeMath.Reading live=attitude.reading(SystemClock.elapsedRealtimeNanos());
@@ -905,6 +1035,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
   if(active&&(starting||cage||attitudeDemo||runningDown||dhTestUntil>now))postInvalidateOnAnimation();
  }
  void drawRoute(){
+  if(portraitCdu()){cduPanel.draw(c,cduScreen(),routeScratch,route.ready()&&route.target()==null,cduBrightness);return;}
   long now=SystemClock.elapsedRealtime();RoutePlan.Point t=route.target();long age=gpsT<=0?Long.MAX_VALUE:now-gpsT;
   double nm=t==null?Double.NaN:distanceTo(t.lat,t.lon,now);
   routeDial.draw(c,route,nm,RoutePlan.bearing(machLat,machLon,t,gpsAccuracy,age),route.totalRemaining(machLat,machLon,gpsAccuracy,age),attitudeNight);
@@ -1022,7 +1153,7 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  }
  if(page==7){
   if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}
-  if(tap){if(portraitCdu()&&y>=465){String key=RouteDial.keyboardHit(x,y);if(key.equals("LOAD"))routeImportString();else if(key.equals("CLR"))routeScratch="";else if(key.equals("DEL")){if(!routeScratch.isEmpty())routeScratch=routeScratch.substring(0,routeScratch.length()-1);}else if(!key.isEmpty()&&routeScratch.length()<600)routeScratch+=key.equals("SP")?" ":key;invalidate();return true;}int hit=RouteDial.hit(x,y);if(hit==0)routeOptions();else if(hit==1)routeLegs();else if(hit==2)executeRoute();else if(hit==3)nextRouteLeg();else if(hit==4)routeArrival();else routeOptions();}return true;
+  if(tap){if(portraitCdu()){cduTap(CduPanel.hit(x,y));return true;}int hit=RouteDial.hit(x,y);if(hit==0)routeOptions();else if(hit==1)routeLegs();else if(hit==2)executeRoute();else if(hit==3)nextRouteLeg();else if(hit==4)routeArrival();else routeOptions();}return true;
  }
  if(page==6){
   if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)){nextPage(dx<0);return true;}

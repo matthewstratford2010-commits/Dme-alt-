@@ -467,11 +467,20 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  void routePresets(){
   new AlertDialog.Builder(this).setTitle("Load observation route").setMessage("Historical or supplied routes, not validated current routes. Replaces current route.").setPositiveButton("CHOOSE",(d,w)->new AlertDialog.Builder(this).setItems(new String[]{"LKMT → EGSS (historical abbreviated)","LKPR → EGSS (historical)","EGSS → LKMT (your route string)"},(x,i)->{if(i==2)RoutePresets.loadReturn(route);else RoutePresets.load(route,i==0);routeEditDone();}).show()).setNegativeButton("Cancel",null).show();
  }
+ void compactProgress(boolean phase){
+  long now=SystemClock.elapsedRealtime(),age=gpsT<=0?Long.MAX_VALUE:now-gpsT;RoutePlan.Point target=route.target();double nm=target==null?Double.NaN:distanceTo(target.lat,target.lon,now),left=route.totalRemaining(machLat,machLon,gpsAccuracy,age),speed=speedValid()?gs:Double.NaN;
+  String m=String.format(Locale.US,"GPS ground speed: %s kt\nCurrent target: %s\nDistance: %s NM\nRoute remaining: %s NM\nETE to target: %s\nETE to destination: %s",compactNum(speed),target==null?"----":target.name,compactNum(nm),compactNum(left),compactEta(nm,speed),compactEta(left,speed));
+  if(phase)m=String.format(Locale.US,"GPS altitude: %s ft\n",compactNum(age>=0&&age<=5000?machHeight*3.280839895:Double.NaN))+m;
+  new AlertDialog.Builder(this).setTitle(phase?"GPS phase reference":"Route progress").setMessage(m+"\n\nObservation only; no VNAV or flight control.").setPositiveButton("OK",null).show();
+ }
+ String compactNum(double n){return Double.isFinite(n)?String.format(Locale.US,"%.1f",n):"---";}
+ String compactEta(double nm,double kt){double m=Double.isFinite(nm)&&Double.isFinite(kt)&&kt>=5?60*nm/kt:Double.NaN;if(!Double.isFinite(m)||m>5999)return "--:--";long n=Math.round(m);return String.format(Locale.US,"%02d:%02d",n/60,n%60);}
  void routeOptions(){
-  new AlertDialog.Builder(this).setTitle("Flight computer / ROUTE").setItems(new String[]{"Set origin airport","Set destination airport","Add waypoint / airway","Import route string","Load preset route","View / edit legs","Show route string",routeAutoNext?"GPS auto next: ON":"GPS auto next: OFF","Clear route"},(d,i)->{
+  new AlertDialog.Builder(this).setTitle("Flight computer / ROUTE").setItems(new String[]{"Set origin airport","Set destination airport","Add waypoint / airway","Import route string","Load preset route","View / edit legs","Show route string",routeAutoNext?"GPS auto next: ON":"GPS auto next: OFF","Clear route", "GPS progress / ETE","GPS altitude / phase reference"},(d,i)->{
    if(i==0||i==1)routeLookup(true,p->{if(i==0)route.origin(p);else route.destination(p);routeEditDone();});
    else if(i==2)routeAddMenu();else if(i==3)routeImportString();else if(i==4)routePresets();else if(i==5)routeLegs();else if(i==6)new AlertDialog.Builder(this).setTitle("Route text / reference only").setMessage(route.routeText.isEmpty()?"Imported text not available for edited route. See LEGS.":route.routeText).setPositiveButton("OK",null).show();
    else if(i==7){routeAutoNext=!routeAutoNext;routeProximity.reset();saveRoute();notice(routeAutoNext?"Auto next enabled: observation within 0.6 NM only":"Manual leg sequencing");}
+   else if(i==9)compactProgress(false);else if(i==10)compactProgress(true);
    else new AlertDialog.Builder(this).setTitle("Clear current route?").setMessage("Stored GPS fixes and imported fix catalogue remain.").setPositiveButton("CLEAR",(x,w)->{route.clear();routeEditDone();}).setNegativeButton("Cancel",null).show();
   }).setNegativeButton("Close",null).show();
  }
