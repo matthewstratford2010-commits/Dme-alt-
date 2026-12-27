@@ -42,11 +42,11 @@ public final class RadarDial {
  private float py(double angle,float r){return Y-(float)Math.cos(Math.toRadians(angle))*r;}
  private void radial(double a,float r1,float r2,float w,int co){line(px(a,r1),py(a,r1),px(a,r2),py(a,r2),w,co);}
  private String age(long stamp){if(stamp<=0)return "--";long t=System.currentTimeMillis()-stamp;return t<0?"TIME?":(t/60000)+"m";}
- public void draw(Canvas cv,RadarData.Frame f,boolean terr,int range,double heading,double tilt,double msl,boolean beam,long sweepTime,boolean enabled,boolean busy,String status,double targetBearing,double targetNm,List<Contact> traffic,String trafficStatus){
+ public void draw(Canvas cv,RadarData.Frame f,boolean terr,int range,double heading,String orientationLabel,double tilt,double msl,boolean beam,long sweepTime,boolean enabled,boolean busy,String status,double targetBearing,double targetNm,List<Contact> traffic,String trafficStatus){
   c=cv;int white=0xffd4e4df,green=0xff74e5aa,cyan=0xff8fc7da,amber=0xfff0c66c;
   color(0xff081016);c.drawCircle(240,240,235,p);color(0xff36454a);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(3);c.drawCircle(240,240,230,p);p.setStyle(Paint.Style.FILL);
   text(terr?"TERRAIN / DEM":"WXR / COMPOSITE",240,58,21,green);
-  text(String.format(Locale.US,"%03d° %s",Double.isFinite(heading)?Math.round(heading)%360:0,Double.isFinite(heading)?"TRK TRUE":"NORTH UP"),240,83,17,white);
+  text(String.format(Locale.US,"%03d° %s",Double.isFinite(heading)?Math.round(heading)%360:0,orientationLabel),240,83,17,white);
   text(String.format(Locale.US,"TILT %+.1f°",tilt),240,105,16,cyan);
   text(trafficStatus,240,124,11,cyan);
   double hd=Double.isFinite(heading)?heading:0;

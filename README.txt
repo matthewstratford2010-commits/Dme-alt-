@@ -332,3 +332,5 @@ V5.25 accelerating simulated gyro wobble:
   calibration logic are preserved.
 
 V5.30 HSI: tap TRUE/MAG to select GPS true track or device magnetic heading. Magnetic mode uses north-referenced rotation sensor, not aircraft heading. Variation from Android geomagnetic model at fresh GPS fix converts true bearing/course. Independent thin yellow GPS bearing pointer follows shared target, optional in HSI menu. Red HDG/LAT flags when unavailable; no invented bearings.
+
+V5.31 Radar orientation: tap radar settings > Orientation. Default TRK UP uses GPS direction of travel above 3 kt with session-only last-track hold. HDG UP uses device compass converted to true with fresh GPS magnetic variation, or labelled north-up when unavailable. NORTH UP is fixed. All weather, terrain, course and traffic layers share the smoothed true bearing. Modes are saved; compass heading does not represent aircraft heading. Observation only.
