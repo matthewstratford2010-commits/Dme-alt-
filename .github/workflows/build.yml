@@ -29,7 +29,7 @@ jobs:
       - name: Test runway selection, bearing and METAR lamp
         run: |
           mkdir -p testclasses
-          javac -d testclasses shared/src/main/java/com/dme/aviation/instrument/{ApproachCatalog,DistanceMath,MetarLookup,HeadingMath,RunwayObservation}.java tests/{ApproachCatalogTest,RunwayObservationTest,HeadingMathTest,MetarLookupTest}.java
+          javac -d testclasses shared/src/main/java/com/dme/aviation/instrument/{ApproachCatalog,DistanceMath,MetarLookup,MachMath,HeadingMath,RunwayObservation}.java tests/{ApproachCatalogTest,RunwayObservationTest,HeadingMathTest,MetarLookupTest}.java
           for test in ApproachCatalogTest RunwayObservationTest HeadingMathTest MetarLookupTest; do java -cp testclasses "$test"; done
       - name: Compile phone and watch
         run: gradle --no-daemon :phone:assembleDebug :watch:assembleDebug
