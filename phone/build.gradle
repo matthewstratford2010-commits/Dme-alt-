@@ -6,8 +6,8 @@ android {
         applicationId 'com.dme.aviation.phone'
         minSdk 28
         targetSdk 36
-        versionCode 53301
-        versionName '5.33'
+        versionCode 53401
+        versionName '5.34'
     }
     sourceSets { main.java.srcDir '../shared/src/main/java' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
