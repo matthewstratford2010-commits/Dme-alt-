@@ -29,8 +29,8 @@ jobs:
       - name: Test runway selection, bearing, METAR lamp and VSI
         run: |
           mkdir -p testclasses
-          javac -d testclasses shared/src/main/java/com/dme/aviation/instrument/{ApproachCatalog,DistanceMath,MetarLookup,MachMath,HeadingMath,RunwayObservation,VsiMath,PfdMath,StormDemoMath}.java tests/{ApproachCatalogTest,RunwayObservationTest,HeadingMathTest,MetarLookupTest,VsiMathTest,PfdStormTest}.java
-          for test in ApproachCatalogTest RunwayObservationTest HeadingMathTest MetarLookupTest VsiMathTest PfdStormTest; do java -cp testclasses "$test"; done
+          javac -d testclasses shared/src/main/java/com/dme/aviation/instrument/{ApproachCatalog,DistanceMath,MetarLookup,MachMath,HeadingMath,RunwayObservation,VsiMath,PfdMath,StormDemoMath,AttitudeMath}.java tests/{ApproachCatalogTest,RunwayObservationTest,HeadingMathTest,MetarLookupTest,VsiMathTest,PfdStormTest,AttitudeMathTest}.java
+          for test in ApproachCatalogTest RunwayObservationTest HeadingMathTest MetarLookupTest VsiMathTest PfdStormTest AttitudeMathTest; do java -cp testclasses "$test"; done
       - name: Compile phone and watch
         run: gradle --no-daemon :phone:assembleDebug :watch:assembleDebug
       - name: Verify and collect signed APKs

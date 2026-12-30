@@ -113,13 +113,15 @@ public final class AttitudeMath {
     public static Reading spinUp(double seconds,Reading live){
         double t=Math.max(0,Math.min(STARTUP_SECONDS,seconds));
         double u=t/STARTUP_SECONDS,settle=ease(u);
-        // Wide slow rocking, then an increasingly rapid smaller vibration,
-        // with a smooth final approach to zero amplitude at operating speed.
-        double w=(.82+.18*ease(u/.28))*(1-ease((u-.20)/.80));
+        // Slow gimbal precession, a resonance burst, then tightly damped nutation.
+        // Animation only: not a physical rotor-speed measurement.
+        double w=(.70+.30*ease(u/.24))*(1-ease((u-.16)/.84));
+        double resonance=.28*Math.exp(-Math.pow((u-.32)/.10,2))*(1-ease(u));
         double phase=wobblePhase(t,STARTUP_SECONDS,false);
         double p=live==null||!Double.isFinite(live.pitch)?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
-        return new Reading(Math.max(-90,Math.min(90,p*settle+w*(25*Math.cos(phase)+5*Math.sin(phase*1.17)))),
-                           wrap(b*settle+w*(44*Math.sin(phase+.85)+5*Math.cos(phase*1.13))));
+        double precession=Math.sin(2*Math.PI*(.17*t+.014*t*t));
+        return new Reading(Math.max(-90,Math.min(90,p*settle+(w+resonance)*(25*Math.cos(phase)+5*Math.sin(phase*1.17))+w*5*precession)),
+                           wrap(b*settle+(w+resonance)*(44*Math.sin(phase+.85)+5*Math.cos(phase*1.13))+w*8*Math.cos(2*Math.PI*(.17*t+.014*t*t))));
     }
     public static final double CAGE_SECONDS=3.0;
     private static double wrap(double a){return Math.IEEEremainder(a,360);}
