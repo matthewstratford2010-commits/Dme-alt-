@@ -115,7 +115,7 @@ public final class AttitudeMath {
         double u=t/STARTUP_SECONDS,settle=ease(u);
         // Slow gimbal precession, a resonance burst, then tightly damped nutation.
         // Animation only: not a physical rotor-speed measurement.
-        double w=(.70+.30*ease(u/.24))*(1-ease((u-.16)/.84));
+        double w=(.85+.15*ease(u/.24))*(1-ease((u-.16)/.84));
         double resonance=.28*Math.exp(-Math.pow((u-.32)/.10,2))*(1-ease(u));
         double phase=wobblePhase(t,STARTUP_SECONDS,false);
         double p=live==null||!Double.isFinite(live.pitch)?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
