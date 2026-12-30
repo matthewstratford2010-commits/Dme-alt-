@@ -23,6 +23,12 @@ public final class RadarData {
  private static JSONObject json(String url)throws Exception{return new JSONObject(new String(read(url,1000000),java.nio.charset.StandardCharsets.UTF_8));}
  private static Bitmap tile(String url)throws Exception{byte[] b=read(url,1500000);Bitmap p=BitmapFactory.decodeByteArray(b,0,b.length);if(p==null||p.getWidth()!=256||p.getHeight()!=256)throw new IOException("bad radar tile");return p;}
  private static final class Pair {Bitmap weather,coverage;}
+ public static Frame stormDemo(int range,double altitude,double tilt){
+  int n=RadarMath.WX_SIZE;int[] pixels=new int[n*n];for(int y=0;y<n;y++)for(int x=0;x<n;x++){
+   double e=(x+.5-n/2.0)*2*range/n,no=(n/2.0-y-.5)*2*range/n;
+   pixels[y*n+x]=StormDemoMath.color(e,no,range,altitude,tilt);
+  }return new Frame(0,0,range,0,Bitmap.createBitmap(pixels,n,n,Bitmap.Config.ARGB_8888),null,n*n,"SIMULATED");
+ }
  public static Frame weather(double lat,double lon,int range){
   long time=0;
   try{

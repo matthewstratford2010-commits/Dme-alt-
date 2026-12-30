@@ -45,9 +45,11 @@ public final class RadarDial {
  public void draw(Canvas cv,RadarData.Frame f,boolean terr,int range,double heading,String orientationLabel,double tilt,double msl,boolean beam,long sweepTime,boolean enabled,boolean busy,String status,double targetBearing,double targetNm,List<Contact> traffic,String trafficStatus){
   c=cv;int white=0xffd4e4df,green=0xff74e5aa,cyan=0xff8fc7da,amber=0xfff0c66c;
   color(0xff081016);c.drawCircle(240,240,235,p);color(0xff36454a);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(3);c.drawCircle(240,240,230,p);p.setStyle(Paint.Style.FILL);
-  text(terr?"TERRAIN / DEM":"WXR / COMPOSITE",240,58,21,green);
+  boolean demo=f!=null&&"SIMULATED".equals(f.error);
+  text(demo?"STORM SIMULATION":terr?"TERRAIN / DEM":"WXR / COMPOSITE",240,58,21,demo?amber:green);
   text(String.format(Locale.US,"%03d° %s",Double.isFinite(heading)?Math.round(heading)%360:0,orientationLabel),240,83,17,white);
-  text(String.format(Locale.US,"TILT %+.1f°",tilt),240,105,16,cyan);
+  text(terr||demo?String.format(Locale.US,"TILT %+.1f°",tilt):"TILT N/A",240,105,16,cyan);
+  text("− TILT",123,115,14,terr||demo?cyan:amber);text("TILT +",357,115,14,terr||demo?cyan:amber);
   text(trafficStatus,240,124,11,cyan);
   double hd=Double.isFinite(heading)?heading:0;
   Path sector=new Path();sector.moveTo(X,Y);sector.arcTo(X-R,Y-R,X+R,Y+R,-160,140,false);sector.close();
@@ -66,9 +68,9 @@ public final class RadarDial {
   if(traffic!=null){c.save();c.clipPath(sector);contacts(traffic,hd,range);c.restore();}
   line(X-11,Y+8,X,Y-10,2,white);line(X,Y-10,X+11,Y+8,2,white);line(X-11,Y+8,X+11,Y+8,2,white);
   text(range+" NM  •  "+(terr?"HEIGHT":"REFLECTIVITY"),240,370,15,white);
-  text(terr?(beam?(Double.isFinite(msl)?"BEAM DEMO ±1.5°":"BEAM NO MSL ALT"):"REAL DEM / ELEVATION"):"WX 2D • TILT DEMO ONLY",240,391,14,amber);
+  text(terr?(beam?(Double.isFinite(msl)?"BEAM DEMO ±1.5°":"BEAM NO MSL ALT"):"REAL DEM / ELEVATION"):demo?"FICTIONAL 3D STORM":"WX 2D • TILT UNAVAILABLE",240,391,14,amber);
   text(status,240,411,13,amber);
-  text(terr?"Mapzen / AWS Terrain Tiles":"RainViewer.com • "+(f==null?"--":age(f.dataTime)),240,430,12,cyan);
+  text(demo?"SIMULATION • NOT LIVE":terr?"Mapzen / AWS Terrain Tiles":"RainViewer.com • "+(f==null?"--":age(f.dataTime)),240,430,12,cyan);
   text("TAP SETTINGS • OBSERVATION ONLY",240,447,11,white);
  }
 }

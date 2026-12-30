@@ -6,7 +6,7 @@ import com.dme.aviation.instrument.*;
 
 /** Full-height display, independent of the watch dial. All layers share a true-bearing projection. */
 final class RadarPhonePanel {
- static final int WX=1,TERR=2,ORIENT=3,TFC=4,ZOOM_IN=5,ZOOM_OUT=6,PAN_UP=7,PAN_DOWN=8,CENTER=9,SETTINGS=10,BACK=11;
+ static final int WX=1,TERR=2,ORIENT=3,TFC=4,ZOOM_IN=5,ZOOM_OUT=6,PAN_UP=7,PAN_DOWN=8,CENTER=9,SETTINGS=10,BACK=11,TILT_UP=12,TILT_DOWN=13;
  private final Paint p=new Paint(3);private Canvas c;
  private static final int BG=0xff071016,FG=0xffd9e8e4,GREEN=0xff83e6b0,CYAN=0xffabd8e7,AMBER=0xfff0c46d,EDGE=0xff38505a;
  private RadarData.Frame rendered;private Bitmap terrain;private boolean lastBeam;private double lastTilt,lastMsl;
@@ -29,12 +29,14 @@ final class RadarPhonePanel {
    case ZOOM_IN:return new float[]{10,h-112,156,h-65};
    case ZOOM_OUT:return new float[]{162,h-112,308,h-65};
    case CENTER:return new float[]{314,h-112,470,h-65};
-   case PAN_UP:return new float[]{10,h-59,237,h-12};
-   case PAN_DOWN:return new float[]{243,h-59,470,h-12};
+   case PAN_UP:return new float[]{10,h-59,120,h-12};
+   case PAN_DOWN:return new float[]{126,h-59,236,h-12};
+   case TILT_DOWN:return new float[]{242,h-59,352,h-12};
+   case TILT_UP:return new float[]{358,h-59,470,h-12};
    default:return new float[]{0,0,0,0};
   }
  }
- static int hit(float x,float y,float h){for(int i=1;i<=11;i++){float[] r=bounds(i,h);if(x>=r[0]&&x<=r[2]&&y>=r[1]&&y<=r[3])return i;}return 0;}
+ static int hit(float x,float y,float h){for(int i=1;i<=13;i++){float[] r=bounds(i,h);if(x>=r[0]&&x<=r[2]&&y>=r[1]&&y<=r[3])return i;}return 0;}
  private void button(int id,float h,String label,boolean selected,boolean enabled){
   float[] r=bounds(id,h);ink(selected?0xff204638:0xff15242b);c.drawRoundRect(r[0],r[1],r[2],r[3],7,7,p);
   ink(selected?GREEN:EDGE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(selected?1.8f:1);c.drawRoundRect(r[0],r[1],r[2],r[3],7,7,p);p.setStyle(Paint.Style.FILL);
@@ -57,7 +59,8 @@ final class RadarPhonePanel {
  private static float sy(float y,float scale,double d,double b,double h){return y+(float)(scale*RadarViewport.y(d,b,h));}
  void draw(Canvas cv,float h,RadarData.Frame f,boolean terr,int range,int pan,double heading,double forward,String orientation,double tilt,double msl,boolean beam,long now,boolean enabled,boolean fix,String status,double lat,double lon,double targetBearing,double targetNm,List<RadarDial.Contact> traffic,String trafficStatus,boolean trafficEnabled,int orientationMode){
   c=cv;fill(0,0,480,h,BG);
-  text(terr?"TERRAIN RADAR":"WEATHER RADAR",229,29,25,GREEN);
+  boolean demo=f!=null&&"SIMULATED".equals(f.error);
+  text(demo?"STORM SIMULATION":terr?"TERRAIN RADAR":"WEATHER RADAR",229,29,25,demo?AMBER:GREEN);
   text(String.format(Locale.US,"%03d° %s",Math.round(heading)%360,orientation),229,49,15,FG);
   button(BACK,h,"‹ HSI",false,true);button(SETTINGS,h,"SETTINGS",false,true);
   button(WX,h,"WXR",!terr,true);button(TERR,h,"TERR",terr,true);
@@ -122,9 +125,9 @@ final class RadarPhonePanel {
   text(range+" NM  •  160°  •  "+(pan==0?"FORWARD":String.format(Locale.US,"PAN %s %.2f NM",pan>0?"↑":"↓",Math.abs(RadarViewport.panNm(range,pan)))),240,top+23,17,FG);
   float b=bottom; text(status,240,b+17,14,AMBER);
   text(trafficStatus,240,b+34,13,CYAN);
-  text(terr?(beam?"TERR BEAM DEMO • TILT "+String.format(Locale.US,"%+.1f°",tilt):"ELEVATION • MAPZEN/AWS"):"RAINVIEWER COMPOSITE • TILT DEMO "+String.format(Locale.US,"%+.1f°",tilt),240,b+49,13,CYAN);
-  text("OBSERVATION ONLY • GREY = UNKNOWN",240,b+62,11,FG);
+  text(terr?(beam?"TERR BEAM DEMO • TILT "+String.format(Locale.US,"%+.1f°",tilt):"ELEVATION • MAPZEN/AWS"):demo?"SIM TILT "+String.format(Locale.US,"%+.1f°",tilt):"RAINVIEWER • NO VERTICAL DATA",240,b+49,13,CYAN);
+  text(demo?"GREEN / YELLOW / RED / MAGENTA • SIM ONLY":terr?"OBSERVATION ONLY • GREY = UNKNOWN":"GREEN LIGHT • YELLOW MED • RED HEAVY • GREY UNKNOWN",240,b+62,11,FG);
   button(ZOOM_IN,h,"ZOOM +",false,range>RadarViewport.RANGES[0]);button(ZOOM_OUT,h,"ZOOM −",false,range<RadarViewport.RANGES[RadarViewport.RANGES.length-1]);button(CENTER,h,"RECENTER",pan==0,true);
-  button(PAN_UP,h,"PAN ↑",false,pan<2);button(PAN_DOWN,h,"PAN ↓",false,pan>-2);
+  button(PAN_UP,h,"PAN ↑",false,pan<2);button(PAN_DOWN,h,"PAN ↓",false,pan>-2);button(TILT_DOWN,h,"TILT −",false,(terr||demo)&&tilt>-15);button(TILT_UP,h,"TILT +",false,(terr||demo)&&tilt<15);
  }
 }

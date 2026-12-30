@@ -1,7 +1,7 @@
 package com.dme.aviation.instrument;
 public final class RadarMath {
  private RadarMath(){}
- public static final int GRID=160, WX_SIZE=144;
+ public static final int GRID=160, WX_SIZE=320;
  public static final int[] RANGES={10,20,40,80,160,320};
  public static final int UNKNOWN=0xff4c5158;
  public static double[] point(double lat,double lon,double east,double north){
@@ -32,7 +32,7 @@ public final class RadarMath {
  public static int terrainColor(double elevation){if(!Double.isFinite(elevation))return UNKNOWN;if(elevation<100)return 0xff244d3b;if(elevation<500)return 0xff3a8650;if(elevation<1000)return 0xff91a65b;if(elevation<1800)return 0xffd0a568;return 0xffb67d68;}
  // Recolour the documented Universal Blue radar palette; unknown opacity/colours remain neutral.
  public static int weatherColor(int rgb){
-  int alpha=rgb>>>24,r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;if(alpha==0)return 0xff071611;
+  int alpha=rgb>>>24,r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;if(alpha==0)return 0xff071016;
   if(alpha<250)return alpha<90?0xff132b1a:0xff286a3b;
   if((r>=240&&b>=235&&g<220)||(r==255&&g==255&&b==255))return 0xffd747ba;
   if(r>=80&&g<=75&&b<40)return 0xffed4537;
