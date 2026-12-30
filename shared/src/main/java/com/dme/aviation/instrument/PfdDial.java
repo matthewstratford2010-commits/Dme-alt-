@@ -10,25 +10,47 @@ public final class PfdDial {
  private void line(float x,float y,float a,float b,float w,int col){ink(col);p.setStrokeWidth(w);c.drawLine(x,y,a,b,p);}
  private void text(String s,float x,float y,float size,int col){ink(col);p.setTypeface(Typeface.create("sans-serif-condensed",Typeface.NORMAL));p.setTextAlign(Paint.Align.CENTER);p.setTextSize(size);c.drawText(s,x,y,p);}
  private String value(double v){return Double.isFinite(v)?String.format(Locale.US,"%.0f",v):"—";}
+ private void drums(float l,float r,float mid,double v,boolean speed){
+  if(!Double.isFinite(v)||Math.abs(v)>99999||(speed&&(v<0||v>=1000))){
+   text(value(v),(l+r)/2,mid+7,18,FG);return;
+  }
+  float col=speed?16:12, size=speed?22:17, pitch=speed?23:19;
+  int[] places=speed?new int[]{100,10,1}:new int[]{10000,1000,100,10,1};
+  float x=(l+r)/2-(places.length-1)*col/2+(v<0?4:0);
+  c.save();c.clipRect(l,mid-13,r,mid+13);
+  if(v<0)text("−",x-col*.83f,mid+6,15,FG);
+  for(int place:places){
+   double pos=AirspeedMath.drumPosition(Math.abs(v),place);long n=(long)Math.floor(pos);
+   float y=mid+size*.34f+(float)(pos-n)*pitch;
+   if(place!=1&&pos==n)text(""+AirspeedMath.digit(n),x,y,size,FG);
+   else for(int i=-1;i<=1;i++)text(""+AirspeedMath.digit(n+i),x,y-i*pitch,size,FG);
+   x+=col;
+  }
+  c.restore();
+ }
+ private void trend(float x,float mid,float top,float bottom,double delta,float unitScale){
+  if(!Double.isFinite(delta)||Math.abs(delta*unitScale)<=3)return;
+  float y=Math.max(top+9,Math.min(bottom-9,mid-(float)delta*unitScale));
+  int prediction=0xff4fe68a;line(x,mid,x,y,2.4f,prediction);float a=y<mid?6:-6;
+  line(x,y,x-4,y+a,2,prediction);line(x,y,x+4,y+a,2,prediction);
+ }
  private void tape(float l,float r,double v,double delta,int step,float unitScale,boolean left){
   float top=136,bottom=342,mid=239;
   ink(0xff293a44);c.drawRoundRect(l,top,r,bottom,8,8,p);
   c.save();c.clipRect(l,top,r,bottom);
   if(Double.isFinite(v)){
-   int base=(int)Math.floor(v/step)*step;
-   for(int i=-12;i<=12;i++){int n=base+i*step;if(left&&n<0)continue;float y=mid-(float)(n-v)*unitScale;
-    if(y<top||y>bottom)continue;line(left?r-8:l,y,left?r:l+8,y,1.5f,FG);
-    text(""+n,(l+r)/2,y+5,14,FG);
-   }
-   if(Double.isFinite(delta)&&Math.abs(delta*unitScale)>3){
-    float x=left?r-4:l+4,y=Math.max(top+9,Math.min(bottom-9,mid-(float)delta*unitScale));
-    line(x,mid,x,y,3,TEAL);float a=y<mid?6:-6;line(x,y,x-5,y+a,2,TEAL);line(x,y,x+5,y+a,2,TEAL);
+   int minor=step/2,base=(int)Math.floor(v/minor)*minor;
+   for(int i=-24;i<=24;i++){int n=base+i*minor;if(left&&n<0)continue;float y=mid-(float)(n-v)*unitScale;
+    if(y<top||y>bottom)continue;boolean major=n%step==0;float tick=major?9:4;
+    line(left?r-tick:l,y,left?r:l+tick,y,major?1.8f:1,FG);
+    if(major)text(""+n,(l+r)/2,y+5,14,FG);
    }
   }
   c.restore();
   ink(TEAL);c.drawRoundRect(l-3,mid-15,r+3,mid+15,4,4,p);
   ink(BG);c.drawRoundRect(l-1,mid-13,r+1,mid+13,3,3,p);
-  text(value(v),(l+r)/2,mid+7,20,FG);
+  drums(l,r,mid,v,left);
+  if(Double.isFinite(v))trend(left?l-9:r+9,mid,top,bottom,delta,unitScale);
  }
  public void draw(Canvas cv,AttitudeMath.Reading a,double speed,double speedTrend,double alt,double altTrend,double vsi,double track,String headingLabel,String qnh,int led){
   c=cv; text("DME  ·  FLIGHT DISPLAY",240,68,22,FG);

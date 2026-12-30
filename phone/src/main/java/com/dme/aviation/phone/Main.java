@@ -1212,13 +1212,16 @@ public class Main extends Activity implements SensorEventListener, LocationListe
  protected void onDraw(Canvas cv){super.onDraw(cv);if(!needsHeadingSensor()&&headingSensor!=null)stopHeadingSensor();if(page<4)animateAltitude();c=cv;c.save();float panelHeight=page==10?RadarPhonePanel.height(getWidth(),getHeight()):portraitCdu()?770:480;float scale=Math.min(getWidth()/480f,getHeight()/panelHeight);c.translate((getWidth()-480*scale)/2,(getHeight()-panelHeight*scale)/2);c.scale(scale,scale);color(Color.BLACK);c.drawColor(Color.BLACK);if(page==10){drawRadar(panelHeight);c.restore();return;}color(0xff10161b);p.setShader(new RadialGradient(240,220,240,new int[]{0xff18242c,0xff050709},null,Shader.TileMode.CLAMP));c.drawCircle(240,240,238,p);p.setShader(null);ring(240,240,232,3,0xff3b454d);if(page==0)vintage();else if(page==1)modern();else if(page==3)drawPfd();else if(page==4)asi();else if(page==5)drawAttitude();else if(page==6)drawDistance();else if(page==7)drawRoute();else if(page==8)drawTripPlot();else if(page==9)drawHsi();else if(page==11)drawRmi();else if(page==12)drawVsi();else vintage();if(!portraitCdu())for(int i=0,j=0;i<13;i++){if(i==2)continue;color(i==page?orange:0xff56616c);c.drawCircle(163+j++*14,page==0?462:page>=4?452:448,3,p);}c.restore();}
  final com.dme.aviation.instrument.PfdDial pfd=new com.dme.aviation.instrument.PfdDial();
  final com.dme.aviation.instrument.PfdMath.SpeedTrend pfdTrend=new com.dme.aviation.instrument.PfdMath.SpeedTrend();
+ final com.dme.aviation.instrument.PfdMath.DisplayMotion pfdMotion=new com.dme.aviation.instrument.PfdMath.DisplayMotion();
  void drawPfd(){
   long now=SystemClock.elapsedRealtime();
   double speed=speedValid()&&machSpeedReliable?gs:Double.NaN;
   double baro=pressureT>0&&now>=pressureT&&now-pressureT<=5000?alt:Double.NaN;
   double rate=com.dme.aviation.instrument.VsiMath.fresh(now,pressureT,lastT,vsi)?vsi:Double.NaN;
   AttitudeMath.Reading live=attitudePowered&&!attitudeDemo&&attitudeStart>0&&now-attitudeStart>=AttitudeMath.STARTUP_SECONDS*1000&&!caging(now)?attitude.reading(SystemClock.elapsedRealtimeNanos()):null;
-  double mag=currentMagHeading();pfd.draw(c,live,speed,pfdTrend.update(speed,gpsT,now),baro,com.dme.aviation.instrument.PfdMath.altitudeTrend(rate),rate,Double.isFinite(mag)?mag:radarTrackValid()?machTrack:Double.NaN,Double.isFinite(mag)?"MAG":"TRK",q(),metarLed());
+  boolean moving=pfdMotion.update(speed,baro,now);
+  double mag=currentMagHeading();pfd.draw(c,live,pfdMotion.speed(),pfdTrend.update(speed,gpsT,now),pfdMotion.altitude(),com.dme.aviation.instrument.PfdMath.altitudeTrend(rate),rate,Double.isFinite(mag)?mag:radarTrackValid()?machTrack:Double.NaN,Double.isFinite(mag)?"MAG":"TRK",q(),metarLed());
+  if(active&&moving)postInvalidateOnAnimation();
  }
  void drawAttitude(){
   long now=SystemClock.elapsedRealtime();
