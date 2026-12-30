@@ -92,8 +92,8 @@ public final class AttitudeMath {
             return ease((seconds-delay)/(secondary?1.35:1.10));
         }
         if(!starting||!ready)return 1;
-        double begin=secondary?28.7:27.5;
-        double end=secondary?30:29;
+        double begin=secondary?26.4:25.5;
+        double end=secondary?27.7:26.8;
         return 1-ease((seconds-begin)/(end-begin));
     }
     /** Frequency in Hz of the visible simulation, NOT the physical gyro rotor RPM. */
@@ -111,17 +111,22 @@ public final class AttitudeMath {
     }
     /** Decorative spin-up only. The caller must display warning flags throughout. */
     public static Reading spinUp(double seconds,Reading live){
-        double t=Math.max(0,Math.min(STARTUP_SECONDS,seconds));
-        double u=t/STARTUP_SECONDS,settle=ease(u);
-        // Slow gimbal precession, a resonance burst, then tightly damped nutation.
-        // Animation only: not a physical rotor-speed measurement.
-        double w=(.85+.15*ease(u/.24))*(1-ease((u-.16)/.84));
-        double resonance=.28*Math.exp(-Math.pow((u-.32)/.10,2))*(1-ease(u));
-        double phase=wobblePhase(t,STARTUP_SECONDS,false);
+        double t=Math.max(0,Math.min(STARTUP_SECONDS,Double.isFinite(seconds)?seconds:0));
+        // Reference-inspired mechanical erection: one large tumble, quick recovery,
+        // low-amplitude irregular settling, then a late correction. NOT live attitude.
         double p=live==null||!Double.isFinite(live.pitch)?0:live.pitch,b=live==null||!Double.isFinite(live.bank)?0:live.bank;
-        double precession=Math.sin(2*Math.PI*(.17*t+.014*t*t));
-        return new Reading(Math.max(-90,Math.min(90,p*settle+(w+resonance)*(25*Math.cos(phase)+5*Math.sin(phase*1.17))+w*5*precession)),
-                           wrap(b*settle+(w+resonance)*(44*Math.sin(phase+.85)+5*Math.cos(phase*1.13))+w*8*Math.cos(2*Math.PI*(.17*t+.014*t*t))));
+        double acquire=ease(t/7.0);
+        double initialPitch=82*(1-ease(t/5.6));
+        double swing=67*Math.sin(Math.PI*Math.min(1,t/5.8))*(1-ease((t-3.2)/2.6));
+        double ringIn=ease((t-3.8)/.8);
+        double ringOut=1-ease((t-5.0)/4.0);
+        double ring=ringIn*ringOut;
+        double wobblePhase=2*Math.PI*(.38*t+.035*t*t);
+        double correction=1-ease((t-24.8)/5.2);
+        double small=acquire*correction;
+        double pitch=p*acquire+initialPitch+7*ring*Math.sin(wobblePhase)+small*(2.2+.65*Math.sin(t*1.3));
+        double bank=b*acquire+swing+9*ring*Math.cos(wobblePhase+.7)+small*(-5.5+.7*Math.sin(t*.85)+.3*Math.sin(t*4.8));
+        return new Reading(Math.max(-90,Math.min(90,pitch)),wrap(bank));
     }
     public static final double CAGE_SECONDS=3.0;
     private static double wrap(double a){return Math.IEEEremainder(a,360);}

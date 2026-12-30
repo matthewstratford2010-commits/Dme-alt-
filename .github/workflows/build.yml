@@ -1,4 +1,4 @@
-name: DME Aviation V5.36 cloud test
+name: DME Aviation V5.37 cloud test
 on:
   push:
     branches: [v5.23-cloud-test]
@@ -36,13 +36,13 @@ jobs:
       - name: Verify and collect signed APKs
         run: |
           mkdir -p output
-          cp phone/build/outputs/apk/debug/phone-debug.apk output/DME-Aviation-V5.36-CloudTest-Phone.apk
-          cp watch/build/outputs/apk/debug/watch-debug.apk output/DME-Aviation-V5.36-CloudTest-Watch.apk
+          cp phone/build/outputs/apk/debug/phone-debug.apk output/DME-Aviation-V5.37-CloudTest-Phone.apk
+          cp watch/build/outputs/apk/debug/watch-debug.apk output/DME-Aviation-V5.37-CloudTest-Watch.apk
           for apk in output/*.apk; do
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: DME-Aviation-V5.36-CloudTest-APKs
+          name: DME-Aviation-V5.37-CloudTest-APKs
           path: output/*.apk
           if-no-files-found: error

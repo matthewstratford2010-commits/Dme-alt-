@@ -90,6 +90,11 @@ public class AttitudeMathTest {
    check(last>=8);
    check(AttitudeMath.wobbleHz(duration*.8,duration,cage)>3*AttitudeMath.wobbleHz(duration*.1,duration,cage));
   }
+  // Video-inspired: large first excursion, rapid recovery and bounded late drift.
+  check(AttitudeMath.spinUp(0,level).pitch>70);
+  check(Math.abs(AttitudeMath.spinUp(2.5,level).bank)>55);
+  for(int j=80;j<300;j++){AttitudeMath.Reading q=AttitudeMath.spinUp(j/10.0,level);check(Math.abs(q.pitch)<9&&Math.abs(q.bank)<10);}
+  near(AttitudeMath.flagDeployment(28,true,true,true,true),0);
   AttitudeMath.Reading almostSettled=AttitudeMath.spinUp(29.95,level);
   check(Math.abs(almostSettled.pitch)<.1&&Math.abs(almostSettled.bank)<.1);
   almostSettled=AttitudeMath.cageMotion(2.995,level,level);
@@ -104,8 +109,8 @@ public class AttitudeMathTest {
   near(AttitudeMath.flagDeployment(0,false,false,true,false),0);
   check(AttitudeMath.flagDeployment(.7,false,false,true,false)>AttitudeMath.flagDeployment(.7,false,false,true,true));
   near(AttitudeMath.flagDeployment(2,false,false,true,true),1);
-  near(AttitudeMath.flagDeployment(26,true,true,true,false),1);
-  check(AttitudeMath.flagDeployment(28.5,true,true,true,false)<AttitudeMath.flagDeployment(28.5,true,true,true,true));
+  near(AttitudeMath.flagDeployment(24,true,true,true,false),1);
+  check(AttitudeMath.flagDeployment(26.5,true,true,true,false)<AttitudeMath.flagDeployment(26.5,true,true,true,true));
   near(AttitudeMath.flagDeployment(30,true,true,true,true),0);
   near(AttitudeMath.flagDeployment(30,true,true,false,false),1);
   System.out.println("AttitudeMathTest passed");
